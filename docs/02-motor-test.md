@@ -8,6 +8,6 @@
 | GPIO42 → IN3, GPIO41 → IN4 | Motor B = **right** wheel |
 | ESP32 GND → L298N GND (with battery −) | common ground |
 
-**Direction note:** the code's "forward" drives the car toward the caster end. Front of the car is the curved end (caster trails), so drive code inverts both motors. No rewiring needed.
+**Direction note:** the code's "forward" drives the car toward the caster end. That end is the front since 2026-12-19 (it drove better), so `drive()` passes the signs straight through; before, the curved end was the front and both motors were inverted. No rewiring needed.
 
 Gotcha: the battery's red wire slipped out of the +12V terminal while wiring. Tug-test every screw terminal.

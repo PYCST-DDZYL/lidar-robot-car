@@ -5,7 +5,8 @@
 // http://192.168.4.1; LED green, and keeps retrying home WiFi every 30 s.
 // Hold a button to drive.
 // Car stops if no command arrives for 400 ms (release / lost WiFi = stop).
-// Front = curved end, so car "forward" = both motors reversed vs motor-test.
+// Front = caster end (user's choice 2026-12-19; was the curved end): car
+// "forward" = motor-test "forward", so drive() passes the signs straight through.
 // Straight-line trim (-30..+30 %, saved in flash via Preferences): negative
 // slows the left wheel, positive slows the right, on forward/backward only.
 // A turning motor never gets less than MIN_PWM (below that the TT motors stall).
@@ -45,7 +46,8 @@ WebServer server(80);
 WebSocketsServer ws(81);
 Preferences prefs;
 Ld19 lidar;
-const int LIDAR_RX = 18;
+const int LIDAR_RX_DEFAULT = 18;
+int lidarRx = LIDAR_RX_DEFAULT;  // may move if the LiDAR is found on another pin (findLidarPin)
 ScanMatcher sm;
 DriveHold hold;
 unsigned long lastScanMs = 0;  // when the last LiDAR turn arrived
@@ -69,7 +71,7 @@ int pwm(int s) {
 }
 void motorA(int s) { s = pwm(s); analogWrite(IN1, s > 0 ? s : 0); analogWrite(IN2, s < 0 ? -s : 0); }
 void motorB(int s) { s = pwm(s); analogWrite(IN3, s > 0 ? s : 0); analogWrite(IN4, s < 0 ? -s : 0); }
-void drive(int left, int right) { motorA(-left); motorB(-right); }  // car frame
+void drive(int left, int right) { motorA(left); motorB(right); }  // car frame (front = caster end)
 void stopAll() { drive(0, 0); }
 
 void applyDrive() {
@@ -93,9 +95,9 @@ void sendStatus() {
   snprintf(j, sizeof j,
            "{\"t\":\"st\",\"hold\":%d,\"gaveUp\":%d,\"cmd\":\"%c\",\"tracking\":%d,\"err\":%.2f,"
            "\"heading\":%.2f,\"u\":%.1f,\"ok\":%d,\"lidar\":%d,\"rms\":%.3f,\"ms\":%.1f,"
-           "\"speed\":%d,\"trim\":%d}",
+           "\"speed\":%d,\"trim\":%d,\"pin\":%d}",
            hold.holdOn, hold.gaveUp, hold.cmd, hold.tracking, hold.err, sm.heading, hold.u, sm.ok, lidarOn,
-           sm.rms, sm.matchMs, speed, trim);
+           sm.rms, sm.matchMs, speed, trim, lidarRx);
   ws.broadcastTXT(j);
 }
 
@@ -190,6 +192,55 @@ void handleBench() {
   server.send(200, "text/plain", out);
 }
 
+// Listen on pin for ms and count LD19 packet starts (0x54 0x2C). Floating
+// pins give random bytes but almost never this pair dozens of times.
+int lidarHeadersOn(int pin, int ms) {
+  Serial1.end();
+  Serial1.begin(230400, SERIAL_8N1, pin, -1);
+  unsigned long t0 = millis();
+  int headers = 0, prev = -1;
+  while (millis() - t0 < (unsigned long)ms) {
+    while (Serial1.available()) {
+      int b = Serial1.read();
+      if (prev == 0x54 && b == 0x2C) headers++;
+      prev = b;
+    }
+    delay(1);
+  }
+  return headers;
+}
+
+// If the configured pin is silent, try every free GPIO; switch to the one
+// carrying LiDAR packets. Returns a report.
+String findLidarPin() {
+  // free on this board: not motors (1,2,41,42), LED 48, USB 19/20, flash/PSRAM
+  // 26-37, Serial 43/44
+  static const int cand[] = {18, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 21, 38, 39, 40, 47, 3, 0, 45, 46};
+  String r;
+  int found = -1;
+  for (int pin : cand) {
+    int h = lidarHeadersOn(pin, 250);
+    r += "GPIO" + String(pin) + ": " + String(h) + " packet starts\n";
+    if (h >= 10) { found = pin; break; }  // ~27 expected in 250 ms
+  }
+  int use = found >= 0 ? found : lidarRx;
+  Serial1.end();
+  Serial1.begin(230400, SERIAL_8N1, use, -1);
+  if (found >= 0) {
+    lidarRx = found;
+    r += "LiDAR found on GPIO" + String(found) + ", using it now\n";
+  } else {
+    r += "No LiDAR signal on any free pin: check that it spins (red 5V, green GND) and the black wire\n";
+  }
+  Serial.print(r);
+  return r;
+}
+
+void handleFindLidar() {
+  if (refuseRemote()) return;
+  server.send(200, "text/plain; charset=utf-8", findLidarPin());
+}
+
 void handleLidarStatus() {
   if (refuseRemote()) return;
   static uint32_t lastScans = 0;
@@ -203,7 +254,7 @@ void handleLidarStatus() {
   snprintf(out, sizeof out,
            "bytes on GPIO%d %lu\nscans %lu\nturns/s since last check %.1f\nspeed %u deg/s\npoints last turn %d (valid %d)\n"
            "packets %lu\ncrc errors %lu\nwebsocket clients %d (port 81)\n",
-           LIDAR_RX, (unsigned long)lidarBytes, (unsigned long)lidar.scans, hz, lidar.speed(), lidar.scanCount(), valid,
+           lidarRx, (unsigned long)lidarBytes, (unsigned long)lidar.scans, hz, lidar.speed(), lidar.scanCount(), valid,
            (unsigned long)lidar.packets, (unsigned long)lidar.crcErrors, ws.connectedClients());
   server.send(200, "text/plain; charset=utf-8", out);
 }
@@ -270,6 +321,7 @@ void setup() {
   server.on("/cmd", handleCmd);
   server.on("/trim", handleTrim);
   server.on("/lidar", handleLidarStatus);
+  server.on("/findlidar", handleFindLidar);
   server.on("/bench", handleBench);
   server.begin();
   ws.begin();
@@ -297,7 +349,8 @@ void setup() {
     }
   });
   Serial1.setRxBufferSize(4096);  // ~170 ms of LiDAR data at 230400 baud
-  Serial1.begin(230400, SERIAL_8N1, LIDAR_RX, -1);
+  Serial1.begin(230400, SERIAL_8N1, lidarRx, -1);
+  if (lidarHeadersOn(lidarRx, 400) < 10) findLidarPin();  // wired to another pin?
 }
 
 // Every 10 s: print the home-WiFi IP. If we fell back to the hotspot, retry

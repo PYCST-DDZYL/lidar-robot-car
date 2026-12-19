@@ -65,7 +65,8 @@ html,body{margin:0;height:100%;overflow:hidden;background:#07090d;color:#e8edf3;
 <script>
 const $=id=>document.getElementById(id);
 const cv=$('cv'),g=cv.getContext('2d'),sk=$('spark'),sg=sk.getContext('2d');
-const CAR={w:.15,l:.21,wheelW:.025,wheelL:.065,wheelY:.02,trackW:.19};
+// front = caster end (flat); the round end is at the back, wheels sit behind the middle
+const CAR={w:.15,l:.21,wheelW:.025,wheelL:.065,wheelY:-.02,trackW:.19};
 const LS=localStorage;
 let range=+(LS.range||3),mount=+(LS.mount||0),offset=+(LS.offset||0);
 let scan=null,scanT=0,spinHz=10,turns=0,hz=0,hzT=performance.now();
@@ -203,7 +204,7 @@ function frame(now){
  const cw=CAR.w*s,cl=CAR.l*s;
  g.shadowColor='rgba(34,197,94,.6)';g.shadowBlur=14*R;
  g.fillStyle='rgba(34,197,94,.22)';g.strokeStyle='#4ade80';g.lineWidth=2*R;
- g.beginPath();g.moveTo(-cw/2,cl/2);g.lineTo(-cw/2,-cl/2+cw*.35);g.quadraticCurveTo(0,-cl/2-cw*.25,cw/2,-cl/2+cw*.35);g.lineTo(cw/2,cl/2);g.closePath();g.fill();g.stroke();
+ g.beginPath();g.moveTo(-cw/2,-cl/2);g.lineTo(-cw/2,cl/2-cw*.35);g.quadraticCurveTo(0,cl/2+cw*.25,cw/2,cl/2-cw*.35);g.lineTo(cw/2,-cl/2);g.closePath();g.fill();g.stroke();
  g.shadowBlur=0;g.fillStyle='#1f2937';g.strokeStyle='#9ca3af';g.lineWidth=1*R;
  for(const sx of[-1,1]){roundRect(sx*CAR.trackW/2*s-CAR.wheelW*s/2,-(CAR.wheelY+CAR.wheelL/2)*s,CAR.wheelW*s,CAR.wheelL*s,2*R);g.fill();g.stroke()}
  g.fillStyle='#4ade80';g.beginPath();g.moveTo(0,-cl/2-6*R);g.lineTo(-6*R,-cl/2+4*R);g.lineTo(6*R,-cl/2+4*R);g.fill();
@@ -221,7 +222,8 @@ function frame(now){
  if(active||errHist.length&&now-errHist[errHist.length-1][0]<3000){const e=active?st.err:errHist[errHist.length-1][1],ae=Math.abs(e);
   dn.textContent=(e>0?'+':e<0?'−':'')+ae.toFixed(1)+'°';dn.style.color=ae<2?'#4ade80':ae<5?'#facc15':'#f87171';
   $('devsub').textContent=ae<.3?'正':e>0?'车头偏左':'车头偏右'}
- else{dn.textContent='--';dn.style.color='#9ca3af';$('devsub').textContent=st.lidar?'按前进/后退开始':'需要雷达数据'}
+ else{dn.textContent='--';dn.style.color='#9ca3af';$('devsub').textContent=st.lidar?'按前进/后退开始':'没有雷达数据'}
+ if(st.hold&&!st.lidar&&wsOk&&now>toastT){const w=$('warn');w.textContent='没有雷达数据，保持直行现在不起作用';w.style.display='block'}
  drawSpark(now);
  requestAnimationFrame(frame)}
 function drawSpark(now){
