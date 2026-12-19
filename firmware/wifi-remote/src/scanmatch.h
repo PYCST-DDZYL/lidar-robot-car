@@ -21,7 +21,7 @@ struct Pt { float x, y; };
 
 class ScanMatcher {
  public:
-  static const int MAX_N = 500;
+  static const int MAX_N = 260;  // points per turn (~every 2nd of ~450): fast enough on the ESP32
 
   // Result of the last update()
   float heading = 0;       // deg, CCW+, since power-on (only differences matter)
@@ -138,7 +138,7 @@ class ScanMatcher {
     float maxD = 0.30f;
     for (int it = 0; it < 30; it++) {
       float c = cosf(th), s = sinf(th);
-      double spx = 0, spy = 0, sqx = 0, sqy = 0;
+      float spx = 0, spy = 0, sqx = 0, sqy = 0;
       int m = 0;
       static int pi[MAX_N], qi[MAX_N];
       for (int i = 0; i < curN; i++) {
@@ -151,7 +151,7 @@ class ScanMatcher {
       inliers = m;
       if (m < MIN_PTS) return false;
       float px = spx / m, py = spy / m, qx = sqx / m, qy = sqy / m;
-      double sc = 0, ss = 0;  // closed-form 2D rotation from cross-covariance
+      float sc = 0, ss = 0;  // closed-form 2D rotation (float: the S3 has no double FPU)
       for (int k = 0; k < m; k++) {
         float ax = cur[pi[k]].x - px, ay = cur[pi[k]].y - py;
         float bx = key[qi[k]].x - qx, by = key[qi[k]].y - qy;
@@ -168,7 +168,7 @@ class ScanMatcher {
     }
     // residual with the final pose, tight gate
     float c = cosf(th), s = sinf(th);
-    double e = 0;
+    float e = 0;
     int m = 0;
     for (int i = 0; i < curN; i++) {
       float x = c * cur[i].x - s * cur[i].y + tx, y = s * cur[i].x + c * cur[i].y + ty, d2;
@@ -176,6 +176,8 @@ class ScanMatcher {
     }
     inliers = m;
     rms = m ? sqrtf(e / m) : 1;
-    return m >= MIN_PTS && m >= curN * 4 / 10 && rms < 0.05f;
+    // point-to-point residual grows with point spacing (far walls), so the
+    // inlier share is the main test and the rms limit is loose
+    return m >= MIN_PTS && m >= curN * 4 / 10 && rms < 0.08f;
   }
 };

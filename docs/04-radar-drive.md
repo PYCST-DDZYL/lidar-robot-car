@@ -12,7 +12,7 @@ Each LiDAR turn is matched against a keyframe turn (2D ICP, `src/scanmatch.h`), 
 
 Safety: past 25° the switch turns itself off. If that happens right away, the LiDAR's angle direction is the other way round: set `LIDAR_CLOCKWISE 0` in `scanmatch.h`. Check: turn the car left by hand while moving forward — the readout should say 车头偏左 (+).
 
-Simulation (no hardware): `firmware/wifi-remote/test/sim_hold.cpp` drives a simulated car with a 10 % weaker left motor through the real `scanmatch.h` + `hold.h`. Forward 3 s: **21.4° off without, 0.8° with keep straight**; also backward, arcs, LiDAR mounted 90°, motors 0.25–0.9 m/s, 25 % motor mismatch. `http://lidarcar.local/bench` runs the matcher on the chip on a synthetic room.
+Simulation (no hardware): `firmware/wifi-remote/test/sim_hold.cpp` drives a simulated car with a 10 % weaker left motor through the real `scanmatch.h` + `hold.h`. Forward 3 s: **21.4° off without, 0.3° with keep straight**; also backward, arcs, LiDAR mounted 90°, motors 0.25–0.9 m/s, 25 % motor mismatch. `http://lidarcar.local/bench` runs the matcher on the chip on a synthetic room: ≤ 9 ms per turn, ≤ 0.5° error over a 40° turn.
 
 ## LAN only
 

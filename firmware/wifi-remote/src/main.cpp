@@ -79,8 +79,8 @@ void applyDrive() {
 
 // One drive command from a button / key: d = f b l r s, s = speed (0 = keep).
 void command(char d, int s, const char *from) {
+  if (!d || !strchr("fblrsqezc", d)) { d = 's'; s = 0; }  // unknown: stop, keep speed
   if (s > 0) speed = constrain(s, MIN_PWM, MAX_PWM);
-  if (!d || !strchr("fblrsqezc", d)) d = 's';
   if (d != hold.cmd) Serial.printf("cmd %c speed %d hold %d from %s\n", d, speed, hold.holdOn, from);
   hold.setCommand(d, sm.heading, sm.ok);
   lastCmd = millis();
@@ -169,18 +169,24 @@ void handleBench() {
       ang[i] = lroundf(a * 100); dst[i] = (i % 7 == 3) ? 0 : (uint16_t)lroundf(best * 1000);
     }
   };
+  // Smooth motion like a real car at 10 turns/s: turning 20 deg/s, 0.2 m/s.
   room(0, 0); b.update(ang, dst, 450);
   String out;
-  const float rots[] = {3, -6, 10}, moves[] = {0.05f, 0.10f, 0.15f};
-  for (int k = 0; k < 3; k++) {
-    room(rots[k], moves[k]);
+  float worst = 0, maxErr = 0;
+  for (int k = 1; k <= 20; k++) {
+    float rot = 2.0f * k, mv = 0.02f * k;
+    room(rot, mv);
     unsigned long t0 = micros();
     bool ok = b.update(ang, dst, 450);
     float ms = (micros() - t0) / 1000.0f;
-    out += "turned " + String(rots[k], 1) + " deg, moved " + String(moves[k], 2) + " m -> heading " +
-           String(b.heading, 2) + " deg, ok " + String(ok) + ", rms " + String(b.rms * 1000, 1) + " mm, " +
-           String(ms, 1) + " ms\n";
+    worst = fmaxf(worst, ms);
+    maxErr = fmaxf(maxErr, fabsf(b.heading - rot));
+    if (k % 5 == 0)
+      out += "turned " + String(rot, 1) + " deg, moved " + String(mv, 2) + " m -> heading " + String(b.heading, 2) +
+             " deg, ok " + String(ok) + ", rms " + String(b.rms * 1000, 1) + " mm, " + String(ms, 1) + " ms\n";
   }
+  out += "worst match time " + String(worst, 1) + " ms, worst heading error " + String(maxErr, 2) + " deg, keyframes " +
+         String(b.keyframes) + "\n";
   server.send(200, "text/plain", out);
 }
 
