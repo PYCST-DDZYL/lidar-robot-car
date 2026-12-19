@@ -11,12 +11,17 @@
 // A turning motor never gets less than MIN_PWM (below that the TT motors stall).
 // LiDAR: D500/LD19 Tx -> GPIO18 (Serial1, 230400). Each full turn is pushed to
 // every WebSocket client on port 81 as one binary message (see sendScan), and
-// http://<car>/lidar shows live stats, http://<car>/view draws it in the browser.
-// PC viewer: pc/lidar_view.py.
+// http://<car>/lidar shows live stats. PC viewer: pc/lidar_view.py.
+// Main page (app_page.h): LiDAR view as background + driving (buttons, arrow
+// keys) + "keep straight": scanmatch.h turns each LiDAR turn into a heading,
+// hold.h steers the wheels back to the heading locked when a straight move
+// started. Only private (LAN) addresses may use the HTTP or WebSocket server.
 #include <Arduino.h>
 #include <WebSocketsServer.h>
 #include "lidar.h"
-#include "view_page.h"
+#include "scanmatch.h"
+#include "hold.h"
+#include "app_page.h"
 #include <Preferences.h>
 #include <WiFi.h>
 #include <WebServer.h>
@@ -41,6 +46,20 @@ WebSocketsServer ws(81);
 Preferences prefs;
 Ld19 lidar;
 const int LIDAR_RX = 18;
+ScanMatcher sm;
+DriveHold hold;
+unsigned long lastScanMs = 0;  // when the last LiDAR turn arrived
+
+// Only home-network / hotspot clients: 10/8, 172.16/12, 192.168/16, 169.254/16, 127/8.
+bool isLocal(IPAddress ip) {
+  return ip[0] == 10 || ip[0] == 127 || (ip[0] == 172 && (ip[1] & 0xF0) == 16) ||
+         (ip[0] == 192 && ip[1] == 168) || (ip[0] == 169 && ip[1] == 254);
+}
+bool refuseRemote() {
+  if (isLocal(server.client().remoteIP())) return false;
+  server.send(403, "text/plain", "LAN only");
+  return true;
+}
 
 // Any nonzero command is lifted to at least MIN_PWM; 0 stays 0 (stopped).
 int pwm(int s) {
@@ -53,65 +72,44 @@ void motorB(int s) { s = pwm(s); analogWrite(IN3, s > 0 ? s : 0); analogWrite(IN
 void drive(int left, int right) { motorA(-left); motorB(-right); }  // car frame
 void stopAll() { drive(0, 0); }
 
-const char PAGE[] PROGMEM = R"HTML(<!doctype html><html><head>
-<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
-<meta charset="utf-8"><title>小车遥控</title>
-<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="小车遥控"><meta name="theme-color" content="#111">
-<style>body{font-family:sans-serif;text-align:center;background:#111;color:#eee;margin:0;user-select:none;-webkit-user-select:none}
-.g{display:grid;grid-template-columns:repeat(3,28vw);gap:3vw;justify-content:center;margin-top:8vh}
-button{height:28vw;font-size:9vw;border:0;border-radius:4vw;background:#2a6;color:#fff;touch-action:none}
-button:active{background:#4c8}.s{background:#a33}input{width:80vw}</style></head><body>
-<h2>激光雷达小车</h2><p>按住按钮走，松手就停 · <a href="/view" style="color:#4c8">看雷达图</a></p>
-<div class="g"><div></div><button data-d="f">前</button><div></div>
-<button data-d="l">左</button><button class="s" data-d="s">停</button><button data-d="r">右</button>
-<div></div><button data-d="b">后</button><div></div></div>
-<p id="st">还没按过按钮</p>
-<p>速度 <span id="v">150</span></p><input id="sp" type="range" min="120" max="255" value="150">
-<p>直行校准 <span id="tv">读取中…</span></p><input id="tr" type="range" min="-30" max="30" value="0">
-<p><small>车往左偏 → 往右拖（右轮减速）；往右偏 → 往左拖（左轮减速）</small><br>
-<button id="t0" style="height:auto;font-size:4vw;padding:2vw 5vw;background:#555">校准归零</button></p>
-<script>
-let cur=null,t=null;
-const N={f:'前',b:'后',l:'左',r:'右',s:'停'};
-function send(d){fetch('/cmd?d='+d+'&s='+sp.value).then(r=>{st.textContent=r.ok?'✓ 小车收到：'+N[d]:'✗ 小车回了错误 '+r.status;st.style.color=r.ok?'#4c8':'#e55';}).catch(()=>{st.textContent='✗ 发不出去，手机连不到小车';st.style.color='#e55';});}
-function start(d){cur=d;send(d);clearInterval(t);t=setInterval(()=>send(cur),150);}
-function stop(){clearInterval(t);cur=null;send('s');}
-document.querySelectorAll('button[data-d]').forEach(b=>{
- b.addEventListener('pointerdown',e=>{e.preventDefault();b.setPointerCapture(e.pointerId);start(b.dataset.d);});
- ['pointerup','pointercancel','pointerleave'].forEach(ev=>b.addEventListener(ev,stop));});
-sp.oninput=()=>v.textContent=sp.value;
-function tl(x){x=+x;return x==0?'0（不调）':x<0?x+'（左轮慢 '+(-x)+'%）':'+'+x+'（右轮慢 '+x+'%）';}
-function num(r){return r.ok?r.text().then(x=>isFinite(parseInt(x))?parseInt(x):Promise.reject()):Promise.reject();}
-function saveTrim(){fetch('/trim?v='+tr.value).then(num).then(x=>{tr.value=x;tv.textContent=tl(x)+' 已保存';}).catch(()=>{tv.textContent=tl(tr.value)+' ✗ 没存上';});}
-tr.oninput=()=>tv.textContent=tl(tr.value);
-tr.onchange=saveTrim;
-t0.onclick=()=>{tr.value=0;saveTrim();};
-fetch('/trim').then(num).then(x=>{tr.value=x;tv.textContent=tl(x);}).catch(()=>{tv.textContent='读不到（刷新试试）';});
-</script></body></html>)HTML";
+void applyDrive() {
+  Wheels w = hold.wheels(speed, trim);
+  drive(w.left, w.right);
+}
+
+// One drive command from a button / key: d = f b l r s, s = speed (0 = keep).
+void command(char d, int s, const char *from) {
+  if (s > 0) speed = constrain(s, MIN_PWM, MAX_PWM);
+  if (!d || !strchr("fblrsqezc", d)) d = 's';
+  if (d != hold.cmd) Serial.printf("cmd %c speed %d hold %d from %s\n", d, speed, hold.holdOn, from);
+  hold.setCommand(d, sm.heading, sm.ok);
+  lastCmd = millis();
+  applyDrive();
+}
+
+void sendStatus() {
+  char j[300];
+  bool lidarOn = millis() - lastScanMs < 1000;
+  snprintf(j, sizeof j,
+           "{\"t\":\"st\",\"hold\":%d,\"gaveUp\":%d,\"cmd\":\"%c\",\"tracking\":%d,\"err\":%.2f,"
+           "\"heading\":%.2f,\"u\":%.1f,\"ok\":%d,\"lidar\":%d,\"rms\":%.3f,\"ms\":%.1f,"
+           "\"speed\":%d,\"trim\":%d}",
+           hold.holdOn, hold.gaveUp, hold.cmd, hold.tracking, hold.err, sm.heading, hold.u, sm.ok, lidarOn,
+           sm.rms, sm.matchMs, speed, trim);
+  ws.broadcastTXT(j);
+}
 
 void handleCmd() {
+  if (refuseRemote()) return;
   String d = server.arg("d");
-  if (server.hasArg("s")) speed = constrain(server.arg("s").toInt(), MIN_PWM, MAX_PWM);
-  int s = speed, t = speed * 3 / 4;                     // pwm() lifts t to MIN_PWM
-  int sl = s * (100 - max(0, -trim)) / 100;             // trim on straight moves only
-  int sr = s * (100 - max(0, trim)) / 100;
-  if (d == "f") drive(sl, sr);
-  else if (d == "b") drive(-sl, -sr);
-  else if (d == "l") drive(-t, t);
-  else if (d == "r") drive(t, -t);
-  else stopAll();
-  static String lastD = "";
-  if (d != lastD) {  // log each change, not every 150 ms repeat
-    Serial.printf("cmd %s speed %d trim %d from %s\n", d.c_str(), speed, trim, server.client().remoteIP().toString().c_str());
-    lastD = d;
-  }
-  lastCmd = millis();
+  command(d.length() ? d[0] : 's', server.hasArg("s") ? server.arg("s").toInt() : 0,
+          server.client().remoteIP().toString().c_str());
   server.send(200, "text/plain", "ok");
 }
 
 // GET /trim -> current value; GET /trim?v=N -> clamp, save to flash, echo it.
 void handleTrim() {
+  if (refuseRemote()) return;
   if (server.hasArg("v")) {
     int v = constrain(server.arg("v").toInt(), -TRIM_MAX, TRIM_MAX);
     if (v != trim) {
@@ -129,15 +127,65 @@ void sendScan() {
   ws.broadcastBIN(msg, packScan(lidar, ++seq, msg));
 }
 
+// A full LiDAR turn arrived: send it, update heading, steer, report.
+void onTurn() {
+  lastScanMs = millis();
+  if (ws.connectedClients() > 0) sendScan();
+  static uint16_t ang[Ld19::MAX_PTS], dst[Ld19::MAX_PTS];
+  int n = lidar.scanCount();
+  for (int i = 0; i < n; i++) { ang[i] = lidar.scan()[i].angle; dst[i] = lidar.scan()[i].dist; }
+  unsigned long t0 = micros();
+  sm.update(ang, dst, n);
+  sm.matchMs = (micros() - t0) / 1000.0f;
+  hold.onHeading(sm.heading, sm.ok, millis() / 1000.0f, sm.epoch);
+  if (hold.cmd != 's') applyDrive();
+  if (ws.connectedClients() > 0) sendStatus();
+}
+
 uint32_t lidarBytes = 0;  // raw bytes seen on the LiDAR pin, for /lidar
 void pumpLidar() {
   int avail = Serial1.available();
   lidarBytes += avail;
   while (avail-- > 0)
-    if (lidar.feed(Serial1.read()) && ws.connectedClients() > 0) sendScan();
+    if (lidar.feed(Serial1.read())) onTurn();
+}
+
+// GET /bench: run the scan matcher on a synthetic room on this chip and report
+// time and the recovered rotation (test aid while no LiDAR is attached).
+void handleBench() {
+  if (refuseRemote()) return;
+  static ScanMatcher b;
+  b = ScanMatcher();
+  static uint16_t ang[450], dst[450];
+  auto room = [&](float rotDeg, float dy) {  // 4 x 5 m room, LiDAR at (0.5, -0.8 + dy)
+    for (int i = 0; i < 450; i++) {
+      float a = i * 0.8f, w;
+      w = (90 + rotDeg - a) * 0.0174533f;
+      float dx = cosf(w), dyy = sinf(w), px = 0.5f, py = -0.8f + dy, best = 99;
+      if (dx > 1e-6f) best = fminf(best, (2 - px) / dx);
+      if (dx < -1e-6f) best = fminf(best, (-2 - px) / dx);
+      if (dyy > 1e-6f) best = fminf(best, (2.5f - py) / dyy);
+      if (dyy < -1e-6f) best = fminf(best, (-2.5f - py) / dyy);
+      ang[i] = lroundf(a * 100); dst[i] = (i % 7 == 3) ? 0 : (uint16_t)lroundf(best * 1000);
+    }
+  };
+  room(0, 0); b.update(ang, dst, 450);
+  String out;
+  const float rots[] = {3, -6, 10}, moves[] = {0.05f, 0.10f, 0.15f};
+  for (int k = 0; k < 3; k++) {
+    room(rots[k], moves[k]);
+    unsigned long t0 = micros();
+    bool ok = b.update(ang, dst, 450);
+    float ms = (micros() - t0) / 1000.0f;
+    out += "turned " + String(rots[k], 1) + " deg, moved " + String(moves[k], 2) + " m -> heading " +
+           String(b.heading, 2) + " deg, ok " + String(ok) + ", rms " + String(b.rms * 1000, 1) + " mm, " +
+           String(ms, 1) + " ms\n";
+  }
+  server.send(200, "text/plain", out);
 }
 
 void handleLidarStatus() {
+  if (refuseRemote()) return;
   static uint32_t lastScans = 0;
   static unsigned long lastT = 0;
   unsigned long now = millis();
@@ -206,19 +254,41 @@ void setup() {
     Serial.printf("WiFi 'LidarCar' up, open http://%s\n", WiFi.softAPIP().toString().c_str());
   }
 
-  server.on("/", [] {
+  auto page = [] {
+    if (refuseRemote()) return;
     Serial.printf("page opened from %s\n", server.client().remoteIP().toString().c_str());
-    server.send_P(200, "text/html; charset=utf-8", PAGE);
-  });
+    server.send_P(200, "text/html; charset=utf-8", APP_PAGE);
+  };
+  server.on("/", page);
+  server.on("/view", page);
   server.on("/cmd", handleCmd);
   server.on("/trim", handleTrim);
   server.on("/lidar", handleLidarStatus);
-  server.on("/view", [] { server.send_P(200, "text/html; charset=utf-8", VIEW_PAGE); });
+  server.on("/bench", handleBench);
   server.begin();
   ws.begin();
-  ws.onEvent([](uint8_t num, WStype_t type, uint8_t *, size_t) {
-    if (type == WStype_CONNECTED) Serial.printf("ws client %u connected from %s\n", num, ws.remoteIP(num).toString().c_str());
+  // Text messages from the page: "cmd <f|b|l|r|s|q|e|z|c> <speed>", "hold <0|1>".
+  ws.onEvent([](uint8_t num, WStype_t type, uint8_t *data, size_t len) {
+    if (type == WStype_CONNECTED) {
+      IPAddress ip = ws.remoteIP(num);
+      if (!isLocal(ip)) { Serial.printf("ws refused %s\n", ip.toString().c_str()); ws.disconnect(num); return; }
+      Serial.printf("ws client %u connected from %s\n", num, ip.toString().c_str());
+      sendStatus();
+    }
     if (type == WStype_DISCONNECTED) Serial.printf("ws client %u left\n", num);
+    if (type == WStype_TEXT && isLocal(ws.remoteIP(num))) {
+      char msg[40];
+      size_t n = len < sizeof msg - 1 ? len : sizeof msg - 1;
+      memcpy(msg, data, n); msg[n] = 0;
+      char c; int v;
+      if (sscanf(msg, "cmd %c %d", &c, &v) == 2) command(c, v, "ws");
+      else if (sscanf(msg, "hold %d", &v) == 1) {
+        hold.holdOn = v != 0;
+        hold.gaveUp = false;
+        Serial.printf("keep straight %s\n", hold.holdOn ? "ON" : "off");
+        sendStatus();
+      }
+    }
   });
   Serial1.setRxBufferSize(4096);  // ~170 ms of LiDAR data at 230400 baud
   Serial1.begin(230400, SERIAL_8N1, LIDAR_RX, -1);
@@ -254,6 +324,8 @@ void loop() {
   ws.loop();
   server.handleClient();
   wifiHousekeeping();
-  if (millis() - lastCmd > 400) stopAll();
+  if (millis() - lastCmd > 400 && hold.cmd != 's') command('s', 0, "timeout");
+  static unsigned long lastSt = 0;  // status even without LiDAR, for the page
+  if (millis() - lastSt > 500) { lastSt = millis(); if (ws.connectedClients() > 0 && millis() - lastScanMs > 500) sendStatus(); }
   delay(2);
 }
