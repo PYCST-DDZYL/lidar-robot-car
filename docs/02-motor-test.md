@@ -1,0 +1,13 @@
+# 02 · Motor test
+
+`firmware/motor-test` spins each wheel forward/back at ~60% PWM (ENA/ENB jumpers on). All 4 steps work.
+
+| Wiring | |
+|---|---|
+| GPIO1 → IN1, GPIO2 → IN2 | Motor A = **left** wheel |
+| GPIO42 → IN3, GPIO41 → IN4 | Motor B = **right** wheel |
+| ESP32 GND → L298N GND (with battery −) | common ground |
+
+**Direction note:** the code's "forward" drives the car toward the caster end. Front of the car is the curved end (caster trails), so drive code inverts both motors. No rewiring needed.
+
+Gotcha: the battery's red wire slipped out of the +12V terminal while wiring. Tug-test every screw terminal.

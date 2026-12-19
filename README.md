@@ -10,7 +10,7 @@
 
 - [x] [LiDAR bring-up](docs/01-lidar-bringup.md)
 - [x] ESP32-S3 setup (`firmware/esp32-hello`: RGB LED + serial hello)
-- [ ] Motor control
+- [x] [Motor test](docs/02-motor-test.md)
 - [ ] LiDAR → ESP32 → PC over WiFi
 - [ ] SLAM mapping
 - [ ] Click-to-navigate
