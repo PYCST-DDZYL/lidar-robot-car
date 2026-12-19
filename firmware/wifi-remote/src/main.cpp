@@ -42,10 +42,12 @@ button:active{background:#4c8}.s{background:#a33}input{width:80vw}</style></head
 <div class="g"><div></div><button data-d="f">前</button><div></div>
 <button data-d="l">左</button><button class="s" data-d="s">停</button><button data-d="r">右</button>
 <div></div><button data-d="b">后</button><div></div></div>
+<p id="st">还没按过按钮</p>
 <p>速度 <span id="v">150</span></p><input id="sp" type="range" min="80" max="255" value="150">
 <script>
 let cur=null,t=null;
-function send(d){fetch('/cmd?d='+d+'&s='+sp.value).catch(()=>{});}
+const N={f:'前',b:'后',l:'左',r:'右',s:'停'};
+function send(d){fetch('/cmd?d='+d+'&s='+sp.value).then(r=>{st.textContent=r.ok?'✓ 小车收到：'+N[d]:'✗ 小车回了错误 '+r.status;st.style.color=r.ok?'#4c8':'#e55';}).catch(()=>{st.textContent='✗ 发不出去，手机连不到小车';st.style.color='#e55';});}
 function start(d){cur=d;send(d);clearInterval(t);t=setInterval(()=>send(cur),150);}
 function stop(){clearInterval(t);cur=null;send('s');}
 document.querySelectorAll('button').forEach(b=>{
@@ -63,6 +65,11 @@ void handleCmd() {
   else if (d == "l") drive(-t, t);
   else if (d == "r") drive(t, -t);
   else stopAll();
+  static String lastD = "";
+  if (d != lastD) {  // log each change, not every 150 ms repeat
+    Serial.printf("cmd %s speed %d from %s\n", d.c_str(), speed, server.client().remoteIP().toString().c_str());
+    lastD = d;
+  }
   lastCmd = millis();
   server.send(200, "text/plain", "ok");
 }
@@ -116,7 +123,10 @@ void setup() {
     Serial.printf("WiFi 'LidarCar' up, open http://%s\n", WiFi.softAPIP().toString().c_str());
   }
 
-  server.on("/", [] { server.send_P(200, "text/html; charset=utf-8", PAGE); });
+  server.on("/", [] {
+    Serial.printf("page opened from %s\n", server.client().remoteIP().toString().c_str());
+    server.send_P(200, "text/html; charset=utf-8", PAGE);
+  });
   server.on("/cmd", handleCmd);
   server.begin();
 }
