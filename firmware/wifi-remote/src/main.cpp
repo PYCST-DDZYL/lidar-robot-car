@@ -27,6 +27,7 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <ESPmDNS.h>
+#include <HTTPUpdateServer.h>
 
 #if __has_include("secrets.h")
 #include "secrets.h"
@@ -74,10 +75,33 @@ void motorB(int s) { s = pwm(s); analogWrite(IN3, s > 0 ? s : 0); analogWrite(IN
 void drive(int left, int right) { motorA(left); motorB(right); }  // car frame (front = caster end)
 void stopAll() { drive(0, 0); }
 
+// Wheels ramp toward the target instead of jumping: a full-power start pulls
+// the battery down so far that the 5V for the ESP32 and LiDAR sags (seen as
+// LiDAR dropouts and brownout resets). Stops and reversals are immediate.
+int targetL = 0, targetR = 0, outL = 0, outR = 0;
+const int RAMP_STEP = 10;  // PWM per 10 ms: 120 -> 255 in ~140 ms
+int rampTo(int out, int target) {
+  if (target == 0 || (out > 0) != (target > 0)) return target == 0 ? 0 : (target > 0 ? MIN_PWM : -MIN_PWM);
+  int a = abs(out) < MIN_PWM ? MIN_PWM : abs(out), b = abs(target);
+  a = a < b ? min(a + RAMP_STEP, b) : b;  // speed up gently, slow down at once
+  return target > 0 ? a : -a;
+}
+void rampWheels() {
+  static unsigned long last = 0;
+  if (millis() - last < 10) return;
+  last = millis();
+  int l = rampTo(outL, targetL), r = rampTo(outR, targetR);
+  if (l != outL || r != outR) { outL = l; outR = r; drive(outL, outR); }
+}
 void applyDrive() {
   Wheels w = hold.wheels(speed, trim);
-  drive(w.left, w.right);
+  targetL = w.left; targetR = w.right;
+  if (w.left == 0 && w.right == 0) { outL = outR = 0; drive(0, 0); }  // stop at once
 }
+
+// Why the chip last restarted; brownouts are counted across restarts.
+const char *resetName = "?";
+uint32_t brownouts = 0;
 
 // One drive command from a button / key: d = f b l r s, s = speed (0 = keep).
 void command(char d, int s, const char *from) {
@@ -95,9 +119,9 @@ void sendStatus() {
   snprintf(j, sizeof j,
            "{\"t\":\"st\",\"hold\":%d,\"gaveUp\":%d,\"cmd\":\"%c\",\"tracking\":%d,\"err\":%.2f,"
            "\"heading\":%.2f,\"u\":%.1f,\"ok\":%d,\"lidar\":%d,\"rms\":%.3f,\"ms\":%.1f,"
-           "\"speed\":%d,\"trim\":%d,\"pin\":%d}",
+           "\"speed\":%d,\"trim\":%d,\"pin\":%d,\"rst\":\"%s\",\"bo\":%u,\"up\":%lu}",
            hold.holdOn, hold.gaveUp, hold.cmd, hold.tracking, hold.err, sm.heading, hold.u, sm.ok, lidarOn,
-           sm.rms, sm.matchMs, speed, trim, lidarRx);
+           sm.rms, sm.matchMs, speed, trim, lidarRx, resetName, brownouts, millis() / 1000);
   ws.broadcastTXT(j);
 }
 
@@ -284,6 +308,12 @@ void setup() {
   stopAll();
   Serial.begin(115200);
   prefs.begin("car", false);
+  esp_reset_reason_t rr = esp_reset_reason();
+  resetName = rr == ESP_RST_BROWNOUT ? "brownout" : rr == ESP_RST_POWERON ? "power-on" : rr == ESP_RST_SW ? "software"
+            : rr == ESP_RST_PANIC ? "crash" : rr == ESP_RST_EXT ? "reset-pin" : (rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT) ? "watchdog" : "other";
+  brownouts = prefs.getUInt("brownouts", 0) + (rr == ESP_RST_BROWNOUT ? 1 : 0);
+  if (rr == ESP_RST_BROWNOUT) prefs.putUInt("brownouts", brownouts);
+  Serial.printf("reset reason: %s, brownouts so far %u\n", resetName, brownouts);
   trim = constrain(prefs.getInt("trim", 0), -TRIM_MAX, TRIM_MAX);
   Serial.printf("trim %d (from flash)\n", trim);
   neopixelWrite(RGB_PIN, 20, 20, 0);  // yellow = connecting
@@ -319,6 +349,7 @@ void setup() {
   }
 
   if (home) {
+    WiFi.setTxPower(WIFI_POWER_11dBm);  // less current per burst; plenty for one home
     WiFi.setAutoReconnect(true);
     if (MDNS.begin("lidarcar")) MDNS.addService("http", "tcp", 80);
     neopixelWrite(RGB_PIN, 0, 0, 20);  // blue = on home WiFi
@@ -343,6 +374,10 @@ void setup() {
   server.on("/lidar", handleLidarStatus);
   server.on("/findlidar", handleFindLidar);
   server.on("/pinprobe", handlePinProbe);
+#ifdef OTA_PASS
+  static HTTPUpdateServer updater;   // wireless firmware update, user "car", password in secrets.h
+  updater.setup(&server, "/update", "car", OTA_PASS);
+#endif
   server.on("/bench", handleBench);
   server.begin();
   ws.begin();
@@ -405,6 +440,8 @@ void loop() {
   server.handleClient();
   wifiHousekeeping();
   if (millis() - lastCmd > 400 && hold.cmd != 's') command('s', 0, "timeout");
+  if (hold.u != 0 && millis() - lastScanMs > 300) { hold.u = 0; applyDrive(); }  // LiDAR gap: no stale steering
+  rampWheels();
   static unsigned long lastSt = 0;  // status even without LiDAR, for the page
   if (millis() - lastSt > 500) { lastSt = millis(); if (ws.connectedClients() > 0 && millis() - lastScanMs > 500) sendStatus(); }
   delay(2);
