@@ -1,0 +1,9 @@
+# Build outputs
+.pio/
+build/
+*.bin
+*.elf
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
