@@ -11,10 +11,12 @@
 // A turning motor never gets less than MIN_PWM (below that the TT motors stall).
 // LiDAR: D500/LD19 Tx -> GPIO18 (Serial1, 230400). Each full turn is pushed to
 // every WebSocket client on port 81 as one binary message (see sendScan), and
-// http://<car>/lidar shows live stats. PC viewer: pc/lidar_view.py.
+// http://<car>/lidar shows live stats, http://<car>/view draws it in the browser.
+// PC viewer: pc/lidar_view.py.
 #include <Arduino.h>
 #include <WebSocketsServer.h>
 #include "lidar.h"
+#include "view_page.h"
 #include <Preferences.h>
 #include <WiFi.h>
 #include <WebServer.h>
@@ -60,7 +62,7 @@ const char PAGE[] PROGMEM = R"HTML(<!doctype html><html><head>
 .g{display:grid;grid-template-columns:repeat(3,28vw);gap:3vw;justify-content:center;margin-top:8vh}
 button{height:28vw;font-size:9vw;border:0;border-radius:4vw;background:#2a6;color:#fff;touch-action:none}
 button:active{background:#4c8}.s{background:#a33}input{width:80vw}</style></head><body>
-<h2>激光雷达小车</h2><p>按住按钮走，松手就停</p>
+<h2>激光雷达小车</h2><p>按住按钮走，松手就停 · <a href="/view" style="color:#4c8">看雷达图</a></p>
 <div class="g"><div></div><button data-d="f">前</button><div></div>
 <button data-d="l">左</button><button class="s" data-d="s">停</button><button data-d="r">右</button>
 <div></div><button data-d="b">后</button><div></div></div>
@@ -211,6 +213,7 @@ void setup() {
   server.on("/cmd", handleCmd);
   server.on("/trim", handleTrim);
   server.on("/lidar", handleLidarStatus);
+  server.on("/view", [] { server.send_P(200, "text/html; charset=utf-8", VIEW_PAGE); });
   server.begin();
   ws.begin();
   ws.onEvent([](uint8_t num, WStype_t type, uint8_t *, size_t) {

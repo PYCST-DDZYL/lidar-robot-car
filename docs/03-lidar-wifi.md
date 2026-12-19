@@ -16,9 +16,11 @@
 Open `http://lidarcar.local/lidar` in a browser. With the LiDAR running: `bytes on GPIO18` keeps growing, ~10 turns/s, ~450 points per turn, CRC errors near 0.
 `bytes on GPIO18 0` means no signal reaches the pin: check power (is it spinning?) and the black wire.
 
-## Run the viewer on the PC
+## View it
 
-Double-click `pc/run.bat` (first run installs packages into `pc/.venv`). Or:
+**Easiest:** open `http://lidarcar.local/view` in any browser (PC or phone), nothing to install. The remote page links to it too.
+
+**Python viewer on the PC:** double-click `pc/run.bat` (first run installs packages into `pc/.venv`). Or:
 
 ```
 pc\run.bat --host 10.0.0.42     # if lidarcar.local does not resolve
