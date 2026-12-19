@@ -21,6 +21,7 @@
 #include <WebSocketsServer.h>
 #include "lidar.h"
 #include "scanmatch.h"
+#include "gyro.h"
 #include "hold.h"
 #include "app_page.h"
 #include <Preferences.h>
@@ -51,6 +52,9 @@ const int LIDAR_RX_DEFAULT = 18;
 int lidarRx = LIDAR_RX_DEFAULT;  // may move if the LiDAR is found on another pin (findLidarPin)
 ScanMatcher sm;
 DriveHold hold;
+Gyro gyro;  // MPU6050 on GPIO8/9: if present it steers keep-straight (faster, needs no walls)
+float headingNow() { return gyro.present ? gyro.heading : sm.heading; }
+bool headingOk() { return gyro.present || sm.ok; }
 unsigned long lastScanMs = 0;  // when the last LiDAR turn arrived
 
 // Only home-network / hotspot clients: 10/8, 172.16/12, 192.168/16, 169.254/16, 127/8.
@@ -110,7 +114,7 @@ void command(char d, int s, const char *from) {
   if (!d || !strchr("fblrsqezc", d)) { d = 's'; s = 0; }  // unknown: stop, keep speed
   if (s > 0) speed = constrain(s, MIN_PWM, MAX_PWM);
   if (d != hold.cmd) Serial.printf("cmd %c speed %d hold %d from %s\n", d, speed, hold.holdOn, from);
-  hold.setCommand(d, sm.heading, sm.ok);
+  hold.setCommand(d, headingNow(), headingOk());
   lastCmd = millis();
   applyDrive();
 }
@@ -121,9 +125,9 @@ void sendStatus() {
   snprintf(j, sizeof j,
            "{\"t\":\"st\",\"hold\":%d,\"gaveUp\":%d,\"cmd\":\"%c\",\"tracking\":%d,\"err\":%.2f,"
            "\"heading\":%.2f,\"u\":%.1f,\"ok\":%d,\"lidar\":%d,\"rms\":%.3f,\"ms\":%.1f,"
-           "\"speed\":%d,\"trim\":%d,\"pin\":%d,\"rst\":\"%s\",\"bo\":%u,\"up\":%lu}",
-           hold.holdOn, hold.gaveUp, hold.cmd, hold.tracking, hold.err, sm.heading, hold.u, sm.ok, lidarOn,
-           sm.rms, sm.matchMs, speed, trim, lidarRx, resetName, brownouts, millis() / 1000);
+           "\"speed\":%d,\"trim\":%d,\"pin\":%d,\"gyro\":%d,\"lidarHeading\":%.2f,\"rst\":\"%s\",\"bo\":%u,\"up\":%lu}",
+           hold.holdOn, hold.gaveUp, hold.cmd, hold.tracking, hold.err, headingNow(), hold.u, sm.ok, lidarOn,
+           sm.rms, sm.matchMs, speed, trim, lidarRx, gyro.present, sm.heading, resetName, brownouts, millis() / 1000);
   ws.broadcastTXT(j);
 }
 
@@ -165,8 +169,10 @@ void onTurn() {
   unsigned long t0 = micros();
   sm.update(ang, dst, n);
   sm.matchMs = (micros() - t0) / 1000.0f;
-  hold.onHeading(sm.heading, sm.ok, millis() / 1000.0f, sm.epoch);
-  if (hold.cmd != 's') applyDrive();
+  if (!gyro.present) {  // with a gyro, the gyro steers (see loop)
+    hold.onHeading(sm.heading, sm.ok, millis() / 1000.0f, sm.epoch);
+    if (hold.cmd != 's') applyDrive();
+  }
   if (ws.connectedClients() > 0) sendStatus();
 }
 
@@ -316,6 +322,9 @@ void setup() {
   brownouts = prefs.getUInt("brownouts", 0) + (rr == ESP_RST_BROWNOUT ? 1 : 0);
   if (rr == ESP_RST_BROWNOUT) prefs.putUInt("brownouts", brownouts);
   Serial.printf("reset reason: %s, brownouts so far %u\n", resetName, brownouts);
+  // gyro first, while the car is surely standing still (bias calibration)
+  if (gyro.begin(8, 9)) Serial.printf("gyro found (WHO_AM_I 0x%02X), bias %.2f deg/s\n", gyro.whoami, gyro.bias);
+  else Serial.println("no gyro on GPIO8/9, keep-straight uses the LiDAR");
   trim = constrain(prefs.getInt("trim", 0), -TRIM_MAX, TRIM_MAX);
   if (prefs.getUChar("wheelmap", 0) < 2) {  // left/right swapped: keep slowing the same physical wheel
     trim = -trim;
@@ -447,7 +456,15 @@ void loop() {
   server.handleClient();
   wifiHousekeeping();
   if (millis() - lastCmd > 400 && hold.cmd != 's') command('s', 0, "timeout");
-  if (hold.u != 0 && millis() - lastScanMs > 300) { hold.u = 0; applyDrive(); }  // LiDAR gap: no stale steering
+  gyro.update(hold.cmd == 's');
+  if (gyro.present) {  // steer from the gyro at 50 Hz
+    static unsigned long lastG = 0;
+    if (millis() - lastG >= 20) {
+      lastG = millis();
+      hold.onHeading(gyro.heading, true, millis() / 1000.0f, 0);
+      if (hold.cmd != 's') applyDrive();
+    }
+  } else if (hold.u != 0 && millis() - lastScanMs > 300) { hold.u = 0; applyDrive(); }  // LiDAR gap: no stale steering
   rampWheels();
   static unsigned long lastSt = 0;  // status even without LiDAR, for the page
   if (millis() - lastSt > 500) { lastSt = millis(); if (ws.connectedClients() > 0 && millis() - lastScanMs > 500) sendStatus(); }

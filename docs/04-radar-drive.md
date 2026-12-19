@@ -18,6 +18,10 @@ Simulation (no hardware): `firmware/wifi-remote/test/sim_hold.cpp` drives a simu
 
 HTTP and WebSocket answer only private addresses (10.x, 172.16–31.x, 192.168.x, 169.254.x). Don't add a port forward on the router.
 
+## Gyro (MPU6050, optional, preferred)
+
+MPU6050 VCC → 3V3, GND → GND, SDA → GPIO8, SCL → GPIO9; flat, parts up. Found at boot (bias calibrated while standing still); then keep-straight steers from the gyro at 50 Hz instead of the LiDAR match (no walls needed, no smear). Simulation: 0.1–0.4° off over 3–4 s, incl. a 25 % motor mismatch. Without it, the LiDAR is used as before.
+
 ## Power (why the LiDAR drops out / the car restarts)
 
 The ESP32 and the LiDAR both run from the L298N's 5V regulator (≈0.5 A), so the LiDAR only spins with the battery on, and a motor start can sag the 5V: LiDAR gaps and brownout resets (the page says so, with a count). The firmware ramps the motors up, lowers WiFi transmit power and stops steering during LiDAR gaps. The real fix is a separate 5V supply for ESP32 + LiDAR (USB power bank or a 5V 2A buck from the battery), common ground with the L298N.

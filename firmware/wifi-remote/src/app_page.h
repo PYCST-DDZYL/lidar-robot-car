@@ -95,7 +95,7 @@ function connect(){
    if(m.t=='st'){const wasGave=st.gaveUp;st=m;
     if(firstSt){$('sp').value=m.speed;$('tr').value=m.trim;setLbl();firstSt=false}
     if(m.gaveUp&&!wasGave)toast('偏差超过 25°，保持直行已自动关闭（看看说明里的方向检查）');
-    if(m.lidar&&m.tracking&&(m.cmd=='f'||m.cmd=='b'))errHist.push([performance.now(),m.err,m.hold]);}
+    if((m.lidar||m.gyro)&&m.tracking&&(m.cmd=='f'||m.cmd=='b'))errHist.push([performance.now(),m.err,m.hold]);}
    return}
   const b=new Uint8Array(e.data);if(b.length<10||b[0]!=76||b[1]!=68)return;
   const v=new DataView(e.data),n=v.getUint16(8,true),sp=v.getUint16(6,true);
@@ -181,7 +181,7 @@ function frame(now){
   if(gap<.10+.05*p.d){g.strokeStyle=distColor((p.d+q.d)/2,glow);g.lineWidth=(2.6+2*Math.exp(-age*5))*R;g.beginPath();g.moveTo(X(p),Y(p));g.lineTo(X(q),Y(q));g.stroke()}
   g.fillStyle=distColor(p.d,glow);g.beginPath();g.arc(X(p),Y(p),(1.6+1.6*Math.exp(-age*5))*R,0,7);g.fill()}
  // locked target direction
- if(st.tracking&&(st.cmd=='f'||st.cmd=='b')&&st.lidar){
+ if(st.tracking&&(st.cmd=='f'||st.cmd=='b')&&(st.lidar||st.gyro)){
   const e=-st.err*Math.PI/180,L=range*s*1.5,dir=st.cmd=='b'?-1:1;
   g.setLineDash([8*R,8*R]);g.strokeStyle='rgba(255,255,255,.45)';g.lineWidth=1.5*R;g.beginPath();g.moveTo(0,0);g.lineTo(Math.sin(e)*L*dir,-Math.cos(e)*L*dir);g.stroke();g.setLineDash([]);
   g.fillStyle='rgba(255,255,255,.6)';g.font=(12*R)+'px system-ui';g.fillText('锁定方向',Math.sin(e)*range*s*.55*dir+6*R,-Math.cos(e)*range*s*.55*dir)}
@@ -213,18 +213,18 @@ function frame(now){
  if(now-hzT>1000){hz=turns*1000/(now-hzT);turns=0;hzT=now}
  let t;
  if(!wsOk)t='连不上小车，重连中…';
- else if(!st.lidar)t='已连上小车 · 雷达没数据（检查雷达接线）';
- else t='雷达 '+hz.toFixed(1)+' 圈/秒 · '+(scan?scan.length:0)+' 点 · 匹配 '+(st.ok?st.ms.toFixed(0)+' ms':'失败')+' · 速度 '+st.speed;
+ else if(!st.lidar)t='已连上小车 · 雷达没数据'+(st.gyro?' · 方向用陀螺仪':'（检查雷达接线）');
+ else t='雷达 '+hz.toFixed(1)+' 圈/秒 · '+(scan?scan.length:0)+' 点 · 匹配 '+(st.ok?st.ms.toFixed(0)+' ms':'失败')+' · 速度 '+st.speed+' · 方向：'+(st.gyro?'陀螺仪':'雷达');
  $('stat').textContent=t;
  $('sw').classList.toggle('on',!!st.hold);
- const active=st.tracking&&(st.cmd=='f'||st.cmd=='b')&&st.lidar;
+ const active=st.tracking&&(st.cmd=='f'||st.cmd=='b')&&(st.lidar||st.gyro);
  const dn=$('devnum');
  if(active||errHist.length&&now-errHist[errHist.length-1][0]<3000){const e=active?st.err:errHist[errHist.length-1][1],ae=Math.abs(e);
   dn.textContent=(e>0?'+':e<0?'−':'')+ae.toFixed(1)+'°';dn.style.color=ae<2?'#4ade80':ae<5?'#facc15':'#f87171';
   $('devsub').textContent=ae<.3?'正':e>0?'车头偏左':'车头偏右'}
- else{dn.textContent='--';dn.style.color='#9ca3af';$('devsub').textContent=st.lidar?'按前进/后退开始':'没有雷达数据'}
+ else{dn.textContent='--';dn.style.color='#9ca3af';$('devsub').textContent=(st.lidar||st.gyro)?'按前进/后退开始':'没有雷达数据'}
  if(st.rst=='brownout'&&st.up<120&&wsOk&&now>toastT){const w=$('warn');w.textContent='小车刚才因为电压不够重启了（共 '+st.bo+' 次）：电池快没电或 5V 供电不够';w.style.display='block'}
- else if(st.hold&&!st.lidar&&wsOk&&now>toastT){const w=$('warn');w.textContent='没有雷达数据，保持直行现在不起作用';w.style.display='block'}
+ else if(st.hold&&!st.lidar&&!st.gyro&&wsOk&&now>toastT){const w=$('warn');w.textContent='没有雷达数据，保持直行现在不起作用';w.style.display='block'}
  drawSpark(now);
  requestAnimationFrame(frame)}
 function drawSpark(now){

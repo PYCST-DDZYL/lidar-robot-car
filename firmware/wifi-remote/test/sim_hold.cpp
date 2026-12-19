@@ -59,6 +59,7 @@ static double wheel(int pwm, double gain) {
 }
 
 struct Result { double headingErr, lateral, estErr; };
+static bool GYRO = false;  // heading from a simulated gyro at 50 Hz instead of LiDAR matching
 
 // Drive `cmds` (char, seconds) and report heading error vs the target the
 // controller locked, lateral drift, and estimate error at the end.
@@ -74,12 +75,17 @@ static Result run(bool hold, double mountDeg, const char *label, std::vector<std
   double t = 0, nextScan = 0, truthAtLock = c.psi, x0 = c.x;
   sm.update(ang, dist, scan(c, mountDeg, ang, dist));
   double est0 = sm.heading - c.psi * 180 / M_PI;  // estimate offset vs truth
+  std::normal_distribution<double> gnoise(0, 0.15);
+  auto gyroHeading = [&]() { return c.psi * 180 / M_PI + 0.05 * t + gnoise(rng); };  // drift 0.05 deg/s
+  double nextGyro = 0;
   for (auto &cmd : cmds) {
-    h.setCommand(cmd.first, sm.heading, sm.ok);
+    if (GYRO) h.setCommand(cmd.first, gyroHeading(), true);
+    else h.setCommand(cmd.first, sm.heading, sm.ok);
     if (cmd.first == 'f' || cmd.first == 'b') { truthAtLock = c.psi; x0 = c.x; }
     double end = t + cmd.second;
     while (t < end) {
-      if (t >= nextScan) {
+      if (GYRO && t >= nextGyro) { h.onHeading(gyroHeading(), true, t, 0); nextGyro += 0.02; }
+      if (!GYRO && t >= nextScan) {
         int n = scan(c, mountDeg, ang, dist);
         sm.update(ang, dist, n);
         h.onHeading(sm.heading, sm.ok, t, sm.epoch);
@@ -141,6 +147,21 @@ int main() {
   VMAX = 0.5; LEFT_GAIN = 0.75; Result i = run(true, 0, "left motor 25% weak, 4 s", {{'f', 4}});
   expect(fabs(i.headingErr) < 2.5, "copes with a big mismatch");
   LEFT_GAIN = 0.90;
+
+  // the same checks with a gyro (MPU6050) steering at 50 Hz
+  GYRO = true; VMAX = 0.5; LEFT_GAIN = 0.90;
+  Result ga = run(false, 0, "GYRO forward 3 s", {{'f', 3}});
+  Result gb = run(true, 0, "GYRO forward 3 s", {{'f', 3}});
+  expect(fabs(ga.headingErr) > 8 && fabs(gb.headingErr) < 2.0, "gyro: hold beats no hold");
+  Result gc = run(true, 0, "GYRO backward 3 s", {{'b', 3}});
+  expect(fabs(gc.headingErr) < 2.0, "gyro: backward");
+  Result gd = run(true, 0, "GYRO arc then forward", {{'q', 0.8}, {'f', 2.5}});
+  expect(fabs(gd.headingErr) < 2.0, "gyro: lock after arc");
+  VMAX = 0.9; Result ge = run(true, 0, "GYRO fast motors, 4 s", {{'f', 4}});
+  expect(fabs(ge.headingErr) < 2.0, "gyro: fast motors stable");
+  VMAX = 0.5; LEFT_GAIN = 0.75; Result gf = run(true, 0, "GYRO left motor 25% weak, 4 s", {{'f', 4}});
+  expect(fabs(gf.headingErr) < 2.0, "gyro: big mismatch");
+  GYRO = false;
 
   printf(fail ? "\n%d check(s) FAILED\n" : "\nall checks passed\n", fail);
   return fail != 0;
