@@ -2,7 +2,8 @@
 // (copy secrets.example.h) and is reachable at http://lidarcar.local or the
 // IP printed on serial; LED blue. If that fails within 10 s (or there is no
 // secrets.h) it makes its own hotspot "LidarCar" (password 12345678) at
-// http://192.168.4.1; LED green. Hold a button to drive.
+// http://192.168.4.1; LED green, and keeps retrying home WiFi every 30 s.
+// Hold a button to drive.
 // Car stops if no command arrives for 400 ms (release / lost WiFi = stop).
 // Front = curved end, so car "forward" = both motors reversed vs motor-test.
 #include <Arduino.h>
@@ -75,13 +76,29 @@ void setup() {
   bool home = false;
   if (strlen(WIFI_SSID) > 0) {
     Serial.printf("Joining home WiFi '%s'...\n", WIFI_SSID);
+    WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
+      Serial.printf("  disconnected, reason %d\n", info.wifi_sta_disconnected.reason);
+    }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
     WiFi.mode(WIFI_STA);
     WiFi.setHostname("lidarcar");
     WiFi.begin(WIFI_SSID, WIFI_PASS);
     unsigned long t0 = millis();
-    while (WiFi.status() != WL_CONNECTED && millis() - t0 < 10000) delay(200);
+    // This router often rejects the first handshake (reason 202/203) and the
+    // ESP32 won't retry after an auth failure on its own, so retry in ~3 s rounds.
+    unsigned long tTry = t0;
+    while (WiFi.status() != WL_CONNECTED && millis() - t0 < 10000) {
+      delay(100);
+      if (WiFi.status() == WL_CONNECT_FAILED || millis() - tTry > 3000) {
+        WiFi.disconnect();
+        delay(200);
+        WiFi.begin(WIFI_SSID, WIFI_PASS);
+        tTry = millis();
+      }
+    }
     home = WiFi.status() == WL_CONNECTED;
-    if (!home) Serial.printf("Home WiFi failed (status %d), falling back to hotspot\n", WiFi.status());
+    if (!home) {
+      Serial.printf("Home WiFi failed (status %d), hotspot now, retrying every 30 s\n", WiFi.status());
+    }
   } else {
     Serial.println("No secrets.h, using hotspot");
   }
@@ -92,8 +109,8 @@ void setup() {
     neopixelWrite(RGB_PIN, 0, 0, 20);  // blue = on home WiFi
     Serial.printf("On home WiFi, open http://lidarcar.local or http://%s\n", WiFi.localIP().toString().c_str());
   } else {
-    WiFi.disconnect(true);
-    WiFi.mode(WIFI_AP);
+    WiFi.disconnect();
+    WiFi.mode(strlen(WIFI_SSID) ? WIFI_AP_STA : WIFI_AP);  // AP_STA: keep retrying home WiFi
     WiFi.softAP("LidarCar", "12345678");
     neopixelWrite(RGB_PIN, 0, 20, 0);  // green = hotspot
     Serial.printf("WiFi 'LidarCar' up, open http://%s\n", WiFi.softAPIP().toString().c_str());
@@ -104,17 +121,34 @@ void setup() {
   server.begin();
 }
 
-void printIpEvery10s() {
-  static unsigned long last = 0;
+// Every 10 s: print the home-WiFi IP. If we fell back to the hotspot, retry
+// home WiFi every 30 s; once it joins, the hotspot stays up as well.
+void wifiHousekeeping() {
+  static unsigned long last = 0, lastRetry = 0;
+  static bool mdnsUp = false;
   if (millis() - last < 10000) return;
   last = millis();
-  if (WiFi.getMode() == WIFI_STA)
+  wifi_mode_t m = WiFi.getMode();
+  if (m == WIFI_STA)
     Serial.printf("IP %s (%s)\n", WiFi.localIP().toString().c_str(), WiFi.isConnected() ? "connected" : "reconnecting");
+  if (m != WIFI_AP_STA) return;
+  if (WiFi.isConnected()) {
+    if (!mdnsUp) {
+      mdnsUp = MDNS.begin("lidarcar");
+      if (mdnsUp) MDNS.addService("http", "tcp", 80);
+      WiFi.setAutoReconnect(true);
+      neopixelWrite(RGB_PIN, 0, 0, 20);  // blue
+      Serial.printf("Joined home WiFi later, open http://lidarcar.local or http://%s\n", WiFi.localIP().toString().c_str());
+    }
+  } else if (!mdnsUp && millis() - lastRetry > 30000) {
+    lastRetry = millis();
+    WiFi.begin(WIFI_SSID, WIFI_PASS);
+  }
 }
 
 void loop() {
   server.handleClient();
-  printIpEvery10s();
+  wifiHousekeeping();
   if (millis() - lastCmd > 400) stopAll();
   delay(2);
 }
