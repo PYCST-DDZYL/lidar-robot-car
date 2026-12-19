@@ -237,6 +237,25 @@ String findLidarPin() {
   return r;
 }
 
+// GET /pinprobe?p=18: detach the LiDAR UART, sample the pin 20000 times with
+// the pull-down on and then the pull-up on. A LiDAR TX toggles (both levels
+// seen); a supply wire stays high, ground stays low, an open pin follows the pull.
+void handlePinProbe() {
+  if (refuseRemote()) return;
+  int pin = server.hasArg("p") ? server.arg("p").toInt() : lidarRx;
+  Serial1.end();
+  String r = "GPIO" + String(pin) + ":\n";
+  for (int pass = 0; pass < 2; pass++) {
+    pinMode(pin, pass == 0 ? INPUT_PULLDOWN : INPUT_PULLUP);
+    delay(5);
+    long hi = 0, edges = 0; int prev = digitalRead(pin);
+    for (int i = 0; i < 20000; i++) { int v = digitalRead(pin); hi += v; edges += v != prev; prev = v; }
+    r += String(pass == 0 ? "  pull-down: " : "  pull-up:   ") + String(hi * 100 / 20000) + "% high, " + String(edges) + " changes\n";
+  }
+  Serial1.begin(230400, SERIAL_8N1, lidarRx, -1);
+  server.send(200, "text/plain; charset=utf-8", r);
+}
+
 void handleFindLidar() {
   if (refuseRemote()) return;
   server.send(200, "text/plain; charset=utf-8", findLidarPin());
@@ -323,6 +342,7 @@ void setup() {
   server.on("/trim", handleTrim);
   server.on("/lidar", handleLidarStatus);
   server.on("/findlidar", handleFindLidar);
+  server.on("/pinprobe", handlePinProbe);
   server.on("/bench", handleBench);
   server.begin();
   ws.begin();
