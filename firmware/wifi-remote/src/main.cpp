@@ -9,7 +9,12 @@
 // Straight-line trim (-30..+30 %, saved in flash via Preferences): negative
 // slows the left wheel, positive slows the right, on forward/backward only.
 // A turning motor never gets less than MIN_PWM (below that the TT motors stall).
+// LiDAR: D500/LD19 Tx -> GPIO18 (Serial1, 230400). Each full turn is pushed to
+// every WebSocket client on port 81 as one binary message (see sendScan), and
+// http://<car>/lidar shows live stats. PC viewer: pc/lidar_view.py.
 #include <Arduino.h>
+#include <WebSocketsServer.h>
+#include "lidar.h"
 #include <Preferences.h>
 #include <WiFi.h>
 #include <WebServer.h>
@@ -30,7 +35,10 @@ int speed = 150;                                 // MIN_PWM..MAX_PWM
 int trim = 0;                                    // <0 slows left, >0 slows right
 unsigned long lastCmd = 0;
 WebServer server(80);
+WebSocketsServer ws(81);
 Preferences prefs;
+Ld19 lidar;
+const int LIDAR_RX = 18;
 
 // Any nonzero command is lifted to at least MIN_PWM; 0 stays 0 (stopped).
 int pwm(int s) {
@@ -113,6 +121,37 @@ void handleTrim() {
   server.send(200, "text/plain", String(trim));
 }
 
+void sendScan() {
+  static uint8_t msg[LIDAR_MSG_MAX];
+  static uint16_t seq = 0;
+  ws.broadcastBIN(msg, packScan(lidar, ++seq, msg));
+}
+
+uint32_t lidarBytes = 0;  // raw bytes seen on the LiDAR pin, for /lidar
+void pumpLidar() {
+  int avail = Serial1.available();
+  lidarBytes += avail;
+  while (avail-- > 0)
+    if (lidar.feed(Serial1.read()) && ws.connectedClients() > 0) sendScan();
+}
+
+void handleLidarStatus() {
+  static uint32_t lastScans = 0;
+  static unsigned long lastT = 0;
+  unsigned long now = millis();
+  float hz = lastT ? (lidar.scans - lastScans) * 1000.0f / (now - lastT) : 0;
+  lastScans = lidar.scans; lastT = now;
+  int valid = 0;
+  for (int i = 0; i < lidar.scanCount(); i++) valid += lidar.scan()[i].dist > 0;
+  char out[256];
+  snprintf(out, sizeof out,
+           "bytes on GPIO%d %lu\nscans %lu\nturns/s since last check %.1f\nspeed %u deg/s\npoints last turn %d (valid %d)\n"
+           "packets %lu\ncrc errors %lu\nwebsocket clients %d (port 81)\n",
+           LIDAR_RX, (unsigned long)lidarBytes, (unsigned long)lidar.scans, hz, lidar.speed(), lidar.scanCount(), valid,
+           (unsigned long)lidar.packets, (unsigned long)lidar.crcErrors, ws.connectedClients());
+  server.send(200, "text/plain; charset=utf-8", out);
+}
+
 void setup() {
   pinMode(IN1, OUTPUT); pinMode(IN2, OUTPUT); pinMode(IN3, OUTPUT); pinMode(IN4, OUTPUT);
   stopAll();
@@ -171,7 +210,15 @@ void setup() {
   });
   server.on("/cmd", handleCmd);
   server.on("/trim", handleTrim);
+  server.on("/lidar", handleLidarStatus);
   server.begin();
+  ws.begin();
+  ws.onEvent([](uint8_t num, WStype_t type, uint8_t *, size_t) {
+    if (type == WStype_CONNECTED) Serial.printf("ws client %u connected from %s\n", num, ws.remoteIP(num).toString().c_str());
+    if (type == WStype_DISCONNECTED) Serial.printf("ws client %u left\n", num);
+  });
+  Serial1.setRxBufferSize(4096);  // ~170 ms of LiDAR data at 230400 baud
+  Serial1.begin(230400, SERIAL_8N1, LIDAR_RX, -1);
 }
 
 // Every 10 s: print the home-WiFi IP. If we fell back to the hotspot, retry
@@ -200,6 +247,8 @@ void wifiHousekeeping() {
 }
 
 void loop() {
+  pumpLidar();
+  ws.loop();
   server.handleClient();
   wifiHousekeeping();
   if (millis() - lastCmd > 400) stopAll();
