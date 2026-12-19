@@ -9,3 +9,5 @@ Thumbs.db
 .vscode/
 # Local secrets (WiFi passwords etc.)
 secrets.h
+.venv/
+__pycache__/
