@@ -213,9 +213,10 @@ int lidarHeadersOn(int pin, int ms) {
 // If the configured pin is silent, try every free GPIO; switch to the one
 // carrying LiDAR packets. Returns a report.
 String findLidarPin() {
-  // free on this board: not motors (1,2,41,42), LED 48, USB 19/20, flash/PSRAM
-  // 26-37, Serial 43/44
-  static const int cand[] = {18, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 21, 38, 39, 40, 47, 3, 0, 45, 46};
+  // free on this board: not motors (1,2,41,42), LED 48, USB 19/20, flash/PSRAM 26-37
+  // 44/43 = the pins printed RX/TX on the board (shared with the USB serial
+  // chip): checked last, since that's where a TX wire often ends up.
+  static const int cand[] = {18, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 21, 38, 39, 40, 47, 3, 0, 45, 46, 44, 43};
   String r;
   int found = -1;
   for (int pin : cand) {
