@@ -37,7 +37,7 @@
 #define WIFI_PASS ""
 #endif
 
-const int IN1 = 1, IN2 = 2, IN3 = 42, IN4 = 41;  // A = left wheel, B = right wheel
+const int IN1 = 1, IN2 = 2, IN3 = 42, IN4 = 41;  // A = RIGHT wheel, B = LEFT wheel (front = caster end)
 const int MIN_PWM = 120, MAX_PWM = 255;          // motors stall below MIN_PWM
 const int TRIM_MAX = 30;                         // straight-line trim range, %
 int speed = 150;                                 // MIN_PWM..MAX_PWM
@@ -72,7 +72,9 @@ int pwm(int s) {
 }
 void motorA(int s) { s = pwm(s); analogWrite(IN1, s > 0 ? s : 0); analogWrite(IN2, s < 0 ? -s : 0); }
 void motorB(int s) { s = pwm(s); analogWrite(IN3, s > 0 ? s : 0); analogWrite(IN4, s < 0 ? -s : 0); }
-void drive(int left, int right) { motorA(left); motorB(right); }  // car frame (front = caster end)
+// Car frame, front = caster end. Seen from that front, motor A is the right
+// wheel (the user found left/right reversed on 2026-12-19).
+void drive(int left, int right) { motorA(right); motorB(left); }
 void stopAll() { drive(0, 0); }
 
 // Wheels ramp toward the target instead of jumping: a full-power start pulls
@@ -315,6 +317,11 @@ void setup() {
   if (rr == ESP_RST_BROWNOUT) prefs.putUInt("brownouts", brownouts);
   Serial.printf("reset reason: %s, brownouts so far %u\n", resetName, brownouts);
   trim = constrain(prefs.getInt("trim", 0), -TRIM_MAX, TRIM_MAX);
+  if (prefs.getUChar("wheelmap", 0) < 2) {  // left/right swapped: keep slowing the same physical wheel
+    trim = -trim;
+    prefs.putInt("trim", trim);
+    prefs.putUChar("wheelmap", 2);
+  }
   Serial.printf("trim %d (from flash)\n", trim);
   neopixelWrite(RGB_PIN, 20, 20, 0);  // yellow = connecting
 
