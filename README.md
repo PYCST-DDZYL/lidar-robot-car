@@ -12,6 +12,7 @@
 - [x] ESP32-S3 setup (`firmware/esp32-hello`: RGB LED + serial hello)
 - [x] [Motor test](docs/02-motor-test.md)
 - [ ] LiDAR → ESP32 → PC over WiFi
+- [ ] [Radar view + keep straight](docs/04-radar-drive.md): drive from the LiDAR view at `http://lidarcar.local`; scan matching holds the heading on straight moves (simulation-tested, waiting for LiDAR wiring)
 - [ ] SLAM mapping
 - [ ] Click-to-navigate
 - [ ] Custom PCB
