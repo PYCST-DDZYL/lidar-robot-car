@@ -6,7 +6,11 @@
 // Hold a button to drive.
 // Car stops if no command arrives for 400 ms (release / lost WiFi = stop).
 // Front = curved end, so car "forward" = both motors reversed vs motor-test.
+// Straight-line trim (-30..+30 %, saved in flash via Preferences): negative
+// slows the left wheel, positive slows the right, on forward/backward only.
+// A turning motor never gets less than MIN_PWM (below that the TT motors stall).
 #include <Arduino.h>
+#include <Preferences.h>
 #include <WiFi.h>
 #include <WebServer.h>
 #include <ESPmDNS.h>
@@ -20,12 +24,22 @@
 #endif
 
 const int IN1 = 1, IN2 = 2, IN3 = 42, IN4 = 41;  // A = left wheel, B = right wheel
-int speed = 150;                                 // 0-255
+const int MIN_PWM = 120, MAX_PWM = 255;          // motors stall below MIN_PWM
+const int TRIM_MAX = 30;                         // straight-line trim range, %
+int speed = 150;                                 // MIN_PWM..MAX_PWM
+int trim = 0;                                    // <0 slows left, >0 slows right
 unsigned long lastCmd = 0;
 WebServer server(80);
+Preferences prefs;
 
-void motorA(int s) { analogWrite(IN1, s > 0 ? s : 0); analogWrite(IN2, s < 0 ? -s : 0); }
-void motorB(int s) { analogWrite(IN3, s > 0 ? s : 0); analogWrite(IN4, s < 0 ? -s : 0); }
+// Any nonzero command is lifted to at least MIN_PWM; 0 stays 0 (stopped).
+int pwm(int s) {
+  if (s == 0) return 0;
+  int m = constrain(abs(s), MIN_PWM, MAX_PWM);
+  return s > 0 ? m : -m;
+}
+void motorA(int s) { s = pwm(s); analogWrite(IN1, s > 0 ? s : 0); analogWrite(IN2, s < 0 ? -s : 0); }
+void motorB(int s) { s = pwm(s); analogWrite(IN3, s > 0 ? s : 0); analogWrite(IN4, s < 0 ? -s : 0); }
 void drive(int left, int right) { motorA(-left); motorB(-right); }  // car frame
 void stopAll() { drive(0, 0); }
 
@@ -43,41 +57,69 @@ button:active{background:#4c8}.s{background:#a33}input{width:80vw}</style></head
 <button data-d="l">左</button><button class="s" data-d="s">停</button><button data-d="r">右</button>
 <div></div><button data-d="b">后</button><div></div></div>
 <p id="st">还没按过按钮</p>
-<p>速度 <span id="v">150</span></p><input id="sp" type="range" min="80" max="255" value="150">
+<p>速度 <span id="v">150</span></p><input id="sp" type="range" min="120" max="255" value="150">
+<p>直行校准 <span id="tv">读取中…</span></p><input id="tr" type="range" min="-30" max="30" value="0">
+<p><small>车往左偏 → 往右拖（右轮减速）；往右偏 → 往左拖（左轮减速）</small><br>
+<button id="t0" style="height:auto;font-size:4vw;padding:2vw 5vw;background:#555">校准归零</button></p>
 <script>
 let cur=null,t=null;
 const N={f:'前',b:'后',l:'左',r:'右',s:'停'};
 function send(d){fetch('/cmd?d='+d+'&s='+sp.value).then(r=>{st.textContent=r.ok?'✓ 小车收到：'+N[d]:'✗ 小车回了错误 '+r.status;st.style.color=r.ok?'#4c8':'#e55';}).catch(()=>{st.textContent='✗ 发不出去，手机连不到小车';st.style.color='#e55';});}
 function start(d){cur=d;send(d);clearInterval(t);t=setInterval(()=>send(cur),150);}
 function stop(){clearInterval(t);cur=null;send('s');}
-document.querySelectorAll('button').forEach(b=>{
+document.querySelectorAll('button[data-d]').forEach(b=>{
  b.addEventListener('pointerdown',e=>{e.preventDefault();b.setPointerCapture(e.pointerId);start(b.dataset.d);});
  ['pointerup','pointercancel','pointerleave'].forEach(ev=>b.addEventListener(ev,stop));});
 sp.oninput=()=>v.textContent=sp.value;
+function tl(x){x=+x;return x==0?'0（不调）':x<0?x+'（左轮慢 '+(-x)+'%）':'+'+x+'（右轮慢 '+x+'%）';}
+function num(r){return r.ok?r.text().then(x=>isFinite(parseInt(x))?parseInt(x):Promise.reject()):Promise.reject();}
+function saveTrim(){fetch('/trim?v='+tr.value).then(num).then(x=>{tr.value=x;tv.textContent=tl(x)+' 已保存';}).catch(()=>{tv.textContent=tl(tr.value)+' ✗ 没存上';});}
+tr.oninput=()=>tv.textContent=tl(tr.value);
+tr.onchange=saveTrim;
+t0.onclick=()=>{tr.value=0;saveTrim();};
+fetch('/trim').then(num).then(x=>{tr.value=x;tv.textContent=tl(x);}).catch(()=>{tv.textContent='读不到（刷新试试）';});
 </script></body></html>)HTML";
 
 void handleCmd() {
   String d = server.arg("d");
-  if (server.hasArg("s")) speed = constrain(server.arg("s").toInt(), 0, 255);
-  int s = speed, t = speed * 3 / 4;
-  if (d == "f") drive(s, s);
-  else if (d == "b") drive(-s, -s);
+  if (server.hasArg("s")) speed = constrain(server.arg("s").toInt(), MIN_PWM, MAX_PWM);
+  int s = speed, t = speed * 3 / 4;                     // pwm() lifts t to MIN_PWM
+  int sl = s * (100 - max(0, -trim)) / 100;             // trim on straight moves only
+  int sr = s * (100 - max(0, trim)) / 100;
+  if (d == "f") drive(sl, sr);
+  else if (d == "b") drive(-sl, -sr);
   else if (d == "l") drive(-t, t);
   else if (d == "r") drive(t, -t);
   else stopAll();
   static String lastD = "";
   if (d != lastD) {  // log each change, not every 150 ms repeat
-    Serial.printf("cmd %s speed %d from %s\n", d.c_str(), speed, server.client().remoteIP().toString().c_str());
+    Serial.printf("cmd %s speed %d trim %d from %s\n", d.c_str(), speed, trim, server.client().remoteIP().toString().c_str());
     lastD = d;
   }
   lastCmd = millis();
   server.send(200, "text/plain", "ok");
 }
 
+// GET /trim -> current value; GET /trim?v=N -> clamp, save to flash, echo it.
+void handleTrim() {
+  if (server.hasArg("v")) {
+    int v = constrain(server.arg("v").toInt(), -TRIM_MAX, TRIM_MAX);
+    if (v != trim) {
+      trim = v;
+      prefs.putInt("trim", trim);
+      Serial.printf("trim set to %d (saved)\n", trim);
+    }
+  }
+  server.send(200, "text/plain", String(trim));
+}
+
 void setup() {
   pinMode(IN1, OUTPUT); pinMode(IN2, OUTPUT); pinMode(IN3, OUTPUT); pinMode(IN4, OUTPUT);
   stopAll();
   Serial.begin(115200);
+  prefs.begin("car", false);
+  trim = constrain(prefs.getInt("trim", 0), -TRIM_MAX, TRIM_MAX);
+  Serial.printf("trim %d (from flash)\n", trim);
   neopixelWrite(RGB_PIN, 20, 20, 0);  // yellow = connecting
 
   bool home = false;
@@ -128,6 +170,7 @@ void setup() {
     server.send_P(200, "text/html; charset=utf-8", PAGE);
   });
   server.on("/cmd", handleCmd);
+  server.on("/trim", handleTrim);
   server.begin();
 }
 
