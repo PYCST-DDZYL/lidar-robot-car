@@ -8,7 +8,7 @@ Open `http://lidarcar.local` (same home WiFi). One page: the LiDAR view is the b
 
 ## Keep straight (保持直行)
 
-Each LiDAR turn is matched against a keyframe turn (2D ICP, `src/scanmatch.h`), giving the car's heading 10× a second. When a forward/backward move starts, the heading is locked (after two fresh turns); with the switch on, `src/hold.h` speeds one wheel up and slows the other (PID, ±40 PWM) to steer back. Turns and arcs are not corrected; the next straight move locks the new heading. The deviation (degrees + 10 s curve: green = switch on, orange = off) is shown either way, for side-by-side videos.
+Each LiDAR turn is matched against a keyframe turn (2D ICP, `src/scanmatch.h`), giving the car's heading 10× a second. When a forward/backward move starts, the heading is locked (after two fresh turns); with the switch on, `src/hold.h` speeds one wheel up and slows the other (PID, ±40 PWM) to steer back. Turns and arcs are not corrected; the next straight move locks the new heading. The deviation (degrees + 10 s curve: green = switch on, orange = off) is shown either way, for side-by-side videos. The switch is on after every restart; the old straight-line trim was reset to 0 (it slowed the wrong wheel).
 
 Safety: past 25° the switch turns itself off. If that happens right away, the LiDAR's angle direction is the other way round: set `LIDAR_CLOCKWISE 0` in `scanmatch.h`. Check: turn the car left by hand while moving forward — the readout should say 车头偏左 (+).
 

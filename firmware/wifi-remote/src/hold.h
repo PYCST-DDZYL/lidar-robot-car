@@ -31,7 +31,7 @@ class DriveHold {
   float giveUpDeg = 25;   // hold switches itself off past this (wrong sign / stuck)
   int minPwm = 120, maxPwm = 255;
 
-  bool holdOn = false;
+  bool holdOn = true;      // on from boot; the page switch turns it off for comparisons
   bool gaveUp = false;     // set when hold turned itself off
   char cmd = 's';          // f b l r s, arcs q e z c
   float target = 0;        // locked heading, deg

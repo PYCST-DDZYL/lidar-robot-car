@@ -182,7 +182,8 @@ function frame(now){
   g.fillStyle=distColor(p.d,glow);g.beginPath();g.arc(X(p),Y(p),(1.6+1.6*Math.exp(-age*5))*R,0,7);g.fill()}
  // locked target direction
  if(st.tracking&&(st.cmd=='f'||st.cmd=='b')&&(st.lidar||st.gyro)){
-  const e=-st.err*Math.PI/180,L=range*s*1.5,dir=st.cmd=='b'?-1:1;
+  // err = heading - target, CCW +: the target lies err deg clockwise of the nose (screen angle +err)
+  const e=st.err*Math.PI/180,L=range*s*1.5,dir=st.cmd=='b'?-1:1;
   g.setLineDash([8*R,8*R]);g.strokeStyle='rgba(255,255,255,.45)';g.lineWidth=1.5*R;g.beginPath();g.moveTo(0,0);g.lineTo(Math.sin(e)*L*dir,-Math.cos(e)*L*dir);g.stroke();g.setLineDash([]);
   g.fillStyle='rgba(255,255,255,.6)';g.font=(12*R)+'px system-ui';g.fillText('锁定方向',Math.sin(e)*range*s*.55*dir+6*R,-Math.cos(e)*range*s*.55*dir)}
  // nearest obstacle

@@ -276,10 +276,13 @@ void setup() {
   if (gyro.begin(GYRO_SDA, GYRO_SCL)) Serial.printf("gyro found (WHO_AM_I 0x%02X), bias %.2f deg/s\n", gyro.whoami, gyro.bias);
   else Serial.println("no gyro on GPIO5/6, keep-straight uses the LiDAR");
   trim = constrain(prefs.getInt("trim", 0), -TRIM_MAX, TRIM_MAX);
-  if (prefs.getUChar("wheelmap", 0) < 2) {  // left/right swapped: keep slowing the same physical wheel
-    trim = -trim;
+  if (prefs.getUChar("wheelmap", 0) < 3) {
+    // The saved trim dates from before the front/back and left/right fixes
+    // and slowed the wrong wheel (the car pulled right on 2026-12-20): start
+    // from 0, keep-straight takes care of the rest.
+    trim = 0;
     prefs.putInt("trim", trim);
-    prefs.putUChar("wheelmap", 2);
+    prefs.putUChar("wheelmap", 3);
   }
   Serial.printf("trim %d (from flash)\n", trim);
   neopixelWrite(RGB_PIN, 20, 20, 0);  // yellow = connecting
