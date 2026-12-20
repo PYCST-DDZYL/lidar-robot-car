@@ -20,7 +20,7 @@ HTTP and WebSocket answer only private addresses (10.x, 172.16–31.x, 192.168.x
 
 ## Gyro (MPU6050, optional, preferred)
 
-MPU6050 VCC → 3V3, GND → GND, SDA → GPIO8, SCL → GPIO9; flat, parts up. Found at boot (bias calibrated while standing still); then keep-straight steers from the gyro at 50 Hz instead of the LiDAR match (no walls needed, no smear). Simulation: 0.1–0.4° off over 3–4 s, incl. a 25 % motor mismatch. Without it, the LiDAR is used as before.
+MPU6050 VCC → 3V3, GND → GND, SDA → GPIO5, SCL → GPIO6; flat, parts up. Found at boot (Z-axis bias calibrated while the car stands still for the first ~2 s); then keep-straight steers from the integrated gyro heading at 50 Hz instead of the LiDAR match (no walls needed, no smear). Forward/backward locks the heading; left/right and the corners are not corrected, and the next straight move locks the new heading. The page shows the deviation in degrees with the switch on or off, for comparison videos. Simulation: 0.1–0.4° off over 3–4 s, incl. a 25 % motor mismatch. Without it, the LiDAR is used as before.
 
 ## Power (why the LiDAR drops out / the car restarts)
 

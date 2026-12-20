@@ -14,7 +14,7 @@
 ## Check the car side
 
 Open `http://lidarcar.local/lidar` in a browser. With the LiDAR running: `bytes on GPIO18` keeps growing, ~10 turns/s, ~450 points per turn, CRC errors near 0.
-`bytes on GPIO18 0` means no signal reaches the pin: check power (is it spinning?) and the black wire.
+`bytes on GPIO18 0` means no signal reaches the pin: check power (is it spinning?) and the black wire. The firmware only listens on GPIO18 (no pin search); `http://lidarcar.local/pinprobe` tells a silent pin from a dead one.
 
 ## View it
 

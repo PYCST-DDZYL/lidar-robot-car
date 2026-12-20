@@ -1,4 +1,4 @@
-// MPU6050 (or 6500/9250) gyro on I2C: SDA GPIO8, SCL GPIO9, VCC 3V3.
+// MPU6050 (or 6500/9250) gyro on I2C: SDA GPIO5, SCL GPIO6, VCC 3V3.
 // Integrates the Z-axis rate into a heading (deg, counter-clockwise +, same
 // convention as scanmatch.h). Module flat, parts facing up.
 //
@@ -21,7 +21,7 @@ class Gyro {
   uint8_t whoami = 0;
   uint32_t errors = 0;
 
-  bool begin(int sda = 8, int scl = 9) {
+  bool begin(int sda = 5, int scl = 6) {
     Wire.begin(sda, scl, 400000);
     for (uint8_t a : {0x68, 0x69}) {
       uint8_t w;

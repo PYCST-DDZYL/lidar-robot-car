@@ -10,13 +10,13 @@
 // Straight-line trim (-30..+30 %, saved in flash via Preferences): negative
 // slows the left wheel, positive slows the right, on forward/backward only.
 // A turning motor never gets less than MIN_PWM (below that the TT motors stall).
-// LiDAR: D500/LD19 Tx -> GPIO18 (Serial1, 230400). Each full turn is pushed to
+// LiDAR: D500/LD19 Tx -> GPIO18 (Serial1, 230400), fixed. Each full turn is pushed to
 // every WebSocket client on port 81 as one binary message (see sendScan), and
 // http://<car>/lidar shows live stats. PC viewer: pc/lidar_view.py.
 // Main page (app_page.h): LiDAR view as background + driving (buttons, arrow
 // keys) + "keep straight": scanmatch.h turns each LiDAR turn into a heading,
 // hold.h steers the wheels back to the heading locked when a straight move
-// started. Only private (LAN) addresses may use the HTTP or WebSocket server.
+// started. With the MPU6050 (SDA GPIO5, SCL GPIO6) the gyro gives the heading. Only private (LAN) addresses may use the HTTP or WebSocket server.
 #include <Arduino.h>
 #include <WebSocketsServer.h>
 #include "lidar.h"
@@ -48,11 +48,11 @@ WebServer server(80);
 WebSocketsServer ws(81);
 Preferences prefs;
 Ld19 lidar;
-const int LIDAR_RX_DEFAULT = 18;
-int lidarRx = LIDAR_RX_DEFAULT;  // may move if the LiDAR is found on another pin (findLidarPin)
+const int lidarRx = 18;            // D500 Tx, fixed (no pin search), 230400 baud
+const int GYRO_SDA = 5, GYRO_SCL = 6;  // MPU6050 I2C
 ScanMatcher sm;
 DriveHold hold;
-Gyro gyro;  // MPU6050 on GPIO8/9: if present it steers keep-straight (faster, needs no walls)
+Gyro gyro;  // MPU6050 on GPIO5/6: if present it steers keep-straight (faster, needs no walls)
 float headingNow() { return gyro.present ? gyro.heading : sm.heading; }
 bool headingOk() { return gyro.present || sm.ok; }
 unsigned long lastScanMs = 0;  // when the last LiDAR turn arrived
@@ -224,57 +224,12 @@ void handleBench() {
   server.send(200, "text/plain", out);
 }
 
-// Listen on pin for ms and count LD19 packet starts (0x54 0x2C). Floating
-// pins give random bytes but almost never this pair dozens of times.
-int lidarHeadersOn(int pin, int ms) {
-  Serial1.end();
-  Serial1.begin(230400, SERIAL_8N1, pin, -1);
-  unsigned long t0 = millis();
-  int headers = 0, prev = -1;
-  while (millis() - t0 < (unsigned long)ms) {
-    while (Serial1.available()) {
-      int b = Serial1.read();
-      if (prev == 0x54 && b == 0x2C) headers++;
-      prev = b;
-    }
-    delay(1);
-  }
-  return headers;
-}
-
-// If the configured pin is silent, try every free GPIO; switch to the one
-// carrying LiDAR packets. Returns a report.
-String findLidarPin() {
-  // free on this board: not motors (1,2,41,42), LED 48, USB 19/20, flash/PSRAM 26-37
-  // 44/43 = the pins printed RX/TX on the board (shared with the USB serial
-  // chip): checked last, since that's where a TX wire often ends up.
-  static const int cand[] = {18, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 21, 38, 39, 40, 47, 3, 0, 45, 46, 44, 43};
-  String r;
-  int found = -1;
-  for (int pin : cand) {
-    int h = lidarHeadersOn(pin, 250);
-    r += "GPIO" + String(pin) + ": " + String(h) + " packet starts\n";
-    if (h >= 10) { found = pin; break; }  // ~27 expected in 250 ms
-  }
-  int use = found >= 0 ? found : lidarRx;
-  Serial1.end();
-  Serial1.begin(230400, SERIAL_8N1, use, -1);
-  if (found >= 0) {
-    lidarRx = found;
-    r += "LiDAR found on GPIO" + String(found) + ", using it now\n";
-  } else {
-    r += "No LiDAR signal on any free pin: check that it spins (red 5V, green GND) and the black wire\n";
-  }
-  Serial.print(r);
-  return r;
-}
-
-// GET /pinprobe?p=18: detach the LiDAR UART, sample the pin 20000 times with
+// GET /pinprobe: detach the LiDAR UART, sample GPIO18 20000 times with
 // the pull-down on and then the pull-up on. A LiDAR TX toggles (both levels
 // seen); a supply wire stays high, ground stays low, an open pin follows the pull.
 void handlePinProbe() {
   if (refuseRemote()) return;
-  int pin = server.hasArg("p") ? server.arg("p").toInt() : lidarRx;
+  int pin = lidarRx;  // only the LiDAR pin: others are motors / I2C
   Serial1.end();
   String r = "GPIO" + String(pin) + ":\n";
   for (int pass = 0; pass < 2; pass++) {
@@ -286,11 +241,6 @@ void handlePinProbe() {
   }
   Serial1.begin(230400, SERIAL_8N1, lidarRx, -1);
   server.send(200, "text/plain; charset=utf-8", r);
-}
-
-void handleFindLidar() {
-  if (refuseRemote()) return;
-  server.send(200, "text/plain; charset=utf-8", findLidarPin());
 }
 
 void handleLidarStatus() {
@@ -323,8 +273,8 @@ void setup() {
   if (rr == ESP_RST_BROWNOUT) prefs.putUInt("brownouts", brownouts);
   Serial.printf("reset reason: %s, brownouts so far %u\n", resetName, brownouts);
   // gyro first, while the car is surely standing still (bias calibration)
-  if (gyro.begin(8, 9)) Serial.printf("gyro found (WHO_AM_I 0x%02X), bias %.2f deg/s\n", gyro.whoami, gyro.bias);
-  else Serial.println("no gyro on GPIO8/9, keep-straight uses the LiDAR");
+  if (gyro.begin(GYRO_SDA, GYRO_SCL)) Serial.printf("gyro found (WHO_AM_I 0x%02X), bias %.2f deg/s\n", gyro.whoami, gyro.bias);
+  else Serial.println("no gyro on GPIO5/6, keep-straight uses the LiDAR");
   trim = constrain(prefs.getInt("trim", 0), -TRIM_MAX, TRIM_MAX);
   if (prefs.getUChar("wheelmap", 0) < 2) {  // left/right swapped: keep slowing the same physical wheel
     trim = -trim;
@@ -388,7 +338,6 @@ void setup() {
   server.on("/cmd", handleCmd);
   server.on("/trim", handleTrim);
   server.on("/lidar", handleLidarStatus);
-  server.on("/findlidar", handleFindLidar);
   server.on("/pinprobe", handlePinProbe);
 #ifdef OTA_PASS
   static HTTPUpdateServer updater;   // wireless firmware update, user "car", password in secrets.h
@@ -422,7 +371,6 @@ void setup() {
   });
   Serial1.setRxBufferSize(4096);  // ~170 ms of LiDAR data at 230400 baud
   Serial1.begin(230400, SERIAL_8N1, lidarRx, -1);
-  if (lidarHeadersOn(lidarRx, 400) < 10) findLidarPin();  // wired to another pin?
 }
 
 // Every 10 s: print the home-WiFi IP. If we fell back to the hotspot, retry
