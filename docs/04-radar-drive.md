@@ -4,7 +4,7 @@ Open `http://lidarcar.local` (same home WiFi). One page: the LiDAR view is the b
 
 **View:** lit area = space the LiDAR can see; walls colored by distance (red near → blue far); rotating sweep; the car at true size (≈15 × 21 cm); a dashed line and label to the nearest obstacle, red warning under 30 cm. ⚙ sets speed, straight trim, and the LiDAR's mounting angle/offset (saved in the browser).
 
-**Drive:** hold the buttons (corners = forward-left/right, back-left/right; two fingers combine, e.g. 前 + 左). Keyboard: arrows / WASD, ↑+← for forward-left, Q E Z C for the corners, space = stop. Releasing stops the car within 0.4 s.
+**Drive:** hold the buttons (corners = forward-left/right, back-left/right; two fingers combine, e.g. 前 + 左). Keyboard: arrows / WASD, ↑+← for forward-left, Q E Z C for the corners, space = stop. Releasing stops the car within 0.4 s. A corner really goes that way: the car spins 45° on the spot, then drives straight forward (front-left/-right) or backward (rear-left/-right) on that heading, steered like 前/后. Without a heading (no gyro, LiDAR lost) a corner is an arc with the inner wheel stopped.
 
 ## Keep straight (保持直行)
 

@@ -1,3 +1,4 @@
+#include <cstring>
 // PC simulation of "keep straight": simulated car + simulated LiDAR, using the
 // real scanmatch.h and hold.h. Build and run from this folder:
 //   g++ -std=gnu++11 -O2 -I../src sim_hold.cpp -o sim_hold && ./sim_hold
@@ -58,7 +59,7 @@ static double wheel(int pwm, double gain) {
   return (pwm > 0 ? 1 : -1) * gain * VMAX * (a - 100) / 155.0;
 }
 
-struct Result { double headingErr, lateral, estErr; };
+struct Result { double headingErr, lateral, estErr, turnDeg, moveDeg, moved; };
 static bool GYRO = false;  // heading from a simulated gyro at 50 Hz instead of LiDAR matching
 
 // Drive `cmds` (char, seconds) and report heading error vs the target the
@@ -73,6 +74,7 @@ static Result run(bool hold, double mountDeg, const char *label, std::vector<std
   const double L = 0.13;     // wheelbase
   static uint16_t ang[450], dist[450];
   double t = 0, nextScan = 0, truthAtLock = c.psi, x0 = c.x;
+  const Car start = c;
   sm.update(ang, dist, scan(c, mountDeg, ang, dist));
   double est0 = sm.heading - c.psi * 180 / M_PI;  // estimate offset vs truth
   std::normal_distribution<double> gnoise(0, 0.15);
@@ -101,9 +103,15 @@ static Result run(bool hold, double mountDeg, const char *label, std::vector<std
     }
   }
   double trueErr = (c.psi - truthAtLock) * 180 / M_PI;
-  Result r{trueErr, c.x - x0, (sm.heading - est0) - c.psi * 180 / M_PI};
-  printf("%-34s hold %-3s  heading off %+6.1f deg  sideways %+5.2f m  estimate error %+5.2f deg  (keyframes %u, bad matches %u)\n",
-         label, hold ? "ON" : "off", r.headingErr, r.lateral, r.estErr, sm.keyframes, sm.fails);
+  double dx = c.x - start.x, dy = c.y - start.y;
+  double wrapD = [](double a) { while (a > 180) a -= 360; while (a < -180) a += 360; return a; }((atan2(dy, dx) - start.psi) * 180 / M_PI);
+  Result r{trueErr, c.x - x0, (sm.heading - est0) - c.psi * 180 / M_PI, (c.psi - start.psi) * 180 / M_PI, wrapD, hypot(dx, dy)};
+  if (strchr("qezc", cmds[0].first))
+    printf("%-34s hold %-3s  turned %+6.1f deg, moved %.2f m toward %+6.1f deg (car frame, left +)\n", label,
+           hold ? "ON" : "off", r.turnDeg, r.moved, r.moveDeg);
+  else
+    printf("%-34s hold %-3s  heading off %+6.1f deg  sideways %+5.2f m  estimate error %+5.2f deg  (keyframes %u, bad matches %u)\n",
+           label, hold ? "ON" : "off", r.headingErr, r.lateral, r.estErr, sm.keyframes, sm.fails);
   return r;
 }
 
@@ -148,6 +156,16 @@ int main() {
   expect(fabs(i.headingErr) < 2.5, "copes with a big mismatch");
   LEFT_GAIN = 0.90;
 
+  // corners: spin 45 deg, then drive that way (front-left = +45, rear-left = +135, ...)
+  for (auto cc : {std::make_pair('q', 45.0), std::make_pair('e', -45.0), std::make_pair('z', 135.0), std::make_pair('c', -135.0)}) {
+    char lab[64];
+    snprintf(lab, sizeof lab, "%scorner %c 3 s", GYRO ? "GYRO " : "", cc.first);
+    Result r = run(true, 0, lab, {{cc.first, 3}});
+    double nose = cc.second > 90 ? cc.second - 180 : (cc.second < -90 ? cc.second + 180 : cc.second);
+    expect(fabs(r.turnDeg - nose) < 8, "corner: nose turned 45 deg the right way");
+    expect(fabs(r.moveDeg - cc.second) < 10 && r.moved > 0.15, "corner: car moved toward that corner");
+  }
+
   // the same checks with a gyro (MPU6050) steering at 50 Hz
   GYRO = true; VMAX = 0.5; LEFT_GAIN = 0.90;
   Result ga = run(false, 0, "GYRO forward 3 s", {{'f', 3}});
@@ -161,6 +179,15 @@ int main() {
   expect(fabs(ge.headingErr) < 2.0, "gyro: fast motors stable");
   VMAX = 0.5; LEFT_GAIN = 0.75; Result gf = run(true, 0, "GYRO left motor 25% weak, 4 s", {{'f', 4}});
   expect(fabs(gf.headingErr) < 2.0, "gyro: big mismatch");
+  // corners: spin 45 deg, then drive that way (front-left = +45, rear-left = +135, ...)
+  for (auto cc : {std::make_pair('q', 45.0), std::make_pair('e', -45.0), std::make_pair('z', 135.0), std::make_pair('c', -135.0)}) {
+    char lab[64];
+    snprintf(lab, sizeof lab, "%scorner %c 3 s", GYRO ? "GYRO " : "", cc.first);
+    Result r = run(true, 0, lab, {{cc.first, 3}});
+    double nose = cc.second > 90 ? cc.second - 180 : (cc.second < -90 ? cc.second + 180 : cc.second);
+    expect(fabs(r.turnDeg - nose) < 8, "corner: nose turned 45 deg the right way");
+    expect(fabs(r.moveDeg - cc.second) < 10 && r.moved > 0.15, "corner: car moved toward that corner");
+  }
   GYRO = false;
 
   printf(fail ? "\n%d check(s) FAILED\n" : "\nall checks passed\n", fail);

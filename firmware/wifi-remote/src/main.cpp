@@ -412,7 +412,9 @@ void loop() {
       hold.onHeading(gyro.heading, true, millis() / 1000.0f, 0);
       if (hold.cmd != 's') applyDrive();
     }
-  } else if (hold.u != 0 && millis() - lastScanMs > 300) { hold.u = 0; applyDrive(); }  // LiDAR gap: no stale steering
+  } else if ((hold.u != 0 || (hold.diag && !hold.diagGo)) && millis() - lastScanMs > 300) {
+    hold.lostHeading(); applyDrive();  // LiDAR gap: no stale steering, a corner finishes as an arc
+  }
   rampWheels();
   static unsigned long lastSt = 0;  // status even without LiDAR, for the page
   if (millis() - lastSt > 500) { lastSt = millis(); if (ws.connectedClients() > 0 && millis() - lastScanMs > 500) sendStatus(); }
