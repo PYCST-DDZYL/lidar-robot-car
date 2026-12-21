@@ -44,10 +44,11 @@ class DriveHold {
   // pressed (or, still turning from a spin, the moment that turn is stopped).
   // Recorded on the real car (2026-12-20): giving up at 25 deg let it spin
   // 100 deg, and backward swung ±15 deg. So with the gyro: never give up, more
-  // damping (kd). Both wheels keep running: with one stopped, the other at
-  // full power could not turn the car (it just stood there).
+  // damping (kd). Both wheels keep running.
+  // 2026-12-21: measured ~1.3 deg/s of turn per PWM of u, 0.3-0.5 s lag; a
+  // start after reversing (caster flips) pushed the nose ~10 deg at kp 4.
   void gyroGains() {
-    kp = 4.0f; kd = 0.8f; ki = 1.5f; lockAtPress = true;
+    kp = 6.0f; kd = 1.3f; ki = 3.0f; lockAtPress = true;
     giveUpDeg = 1e9f; maxCorr = 100; maxI = 90; maxLearned = 0.5f;
   }
   bool lockAtPress = false;
@@ -200,6 +201,7 @@ class DriveHold {
   void learn() {
     bool straight = cmd == 'f' || cmd == 'b' || (diag && diagGo);
     if (!straight || !tracking || !holdOn || gaveUp || lastT - lockT < 1.0f) return;
+    if (fabsf(u) >= corrLimit() - 0.5f) return;  // at the limit (a wheel lost its grip or power): not a fair sample
     if (lockAtPress && !cleanStart && !diag) return;  // started mid-turn: not a fair sample
     int d = dirOf(cmd);
     float v = learned[d] + 0.3f * (integ / spd - learned[d]);

@@ -94,7 +94,7 @@ static Result run(bool hold, double mountDeg, const char *label, std::vector<std
   }
   for (auto &cmd : cmds) {
     if (GYRO) h.gyroGains();
-    if (GYRO && getenv("KP")) { h.kp = atof(getenv("KP")); h.kd = atof(getenv("KD")); }
+    if (GYRO && getenv("KP")) { h.kp = atof(getenv("KP")); h.kd = atof(getenv("KD")); if (getenv("KI")) h.ki = atof(getenv("KI")); }
     if (GYRO) h.setCommand(cmd.first, gyroHeading(), true);
     else h.setCommand(cmd.first, sm.heading, sm.ok);
     if (cmd.first == 'f' || cmd.first == 'b') { truthAtLock = c.psi; x0 = c.x; peak = 0; late = 0; wasTracking = false; lockPsi = c.psi; }

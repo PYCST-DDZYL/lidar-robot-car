@@ -137,7 +137,7 @@ void sendStatus() {
 // Keep-straight values that can be changed over WiFi ("tune kp 3.5"), kept in
 // flash. "tune reset" goes back to the ones in hold.h. Raise TUNE_VERSION when
 // those change, so old saved values do not hide the new ones.
-const int TUNE_VERSION = 1;
+const int TUNE_VERSION = 2;
 struct Tune { const char *name; float lo, hi; };
 const Tune TUNES[] = {{"kp", 0, 12}, {"ki", 0, 8}, {"kd", 0, 3}, {"floor", 60, 160}, {"brake", 0, 4}};
 void setTune(const char *name, float v) {
