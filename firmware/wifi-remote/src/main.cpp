@@ -53,6 +53,7 @@ const int GYRO_SDA = 5, GYRO_SCL = 6;  // MPU6050 I2C
 ScanMatcher sm;
 DriveHold hold;
 Gyro gyro;  // MPU6050 on GPIO5/6: if present it steers keep-straight (faster, needs no walls)
+float lidarRate = 0;  // deg/s from successive LiDAR headings
 float headingNow() { return gyro.present ? gyro.heading : sm.heading; }
 bool headingOk() { return gyro.present || sm.ok; }
 unsigned long lastScanMs = 0;  // when the last LiDAR turn arrived
@@ -120,14 +121,14 @@ void command(char d, int s, const char *from) {
 }
 
 void sendStatus() {
-  char j[400];
+  char j[512];
   bool lidarOn = millis() - lastScanMs < 1000;
   snprintf(j, sizeof j,
            "{\"t\":\"st\",\"hold\":%d,\"gaveUp\":%d,\"cmd\":\"%c\",\"tracking\":%d,\"err\":%.2f,\"lat\":%.3f,"
            "\"heading\":%.2f,\"u\":%.1f,\"ok\":%d,\"lidar\":%d,\"rms\":%.3f,\"ms\":%.1f,"
-           "\"speed\":%d,\"trim\":%d,\"lf\":%.3f,\"lb\":%.3f,\"pin\":%d,\"gyro\":%d,\"lidarHeading\":%.2f,\"rst\":\"%s\",\"bo\":%u,\"up\":%lu}",
+           "\"speed\":%d,\"trim\":%d,\"lf\":%.3f,\"lb\":%.3f,\"pin\":%d,\"gyro\":%d,\"lidarHeading\":%.2f,\"rst\":\"%s\",\"bo\":%u,\"up\":%lu,\"gb\":%.2f,\"rz\":%u}",
            hold.holdOn, hold.gaveUp, hold.cmd, hold.tracking, hold.err, hold.lateral, headingNow(), hold.u, sm.ok, lidarOn,
-           sm.rms, sm.matchMs, speed, trim, hold.learned[0], hold.learned[1], lidarRx, gyro.present, sm.heading, resetName, brownouts, millis() / 1000);
+           sm.rms, sm.matchMs, speed, trim, hold.learned[0], hold.learned[1], lidarRx, gyro.present, sm.heading, resetName, brownouts, millis() / 1000, gyro.bias, gyro.rezeros);
   ws.broadcastTXT(j);
 }
 
@@ -169,6 +170,13 @@ void onTurn() {
   unsigned long t0 = micros();
   sm.update(ang, dst, n);
   sm.matchMs = (micros() - t0) / 1000.0f;
+  {  // LiDAR turn rate, so the gyro does not re-zero while the car is turned by hand
+    static float lastH = 0; static unsigned long lastT = 0;
+    unsigned long now = millis();
+    if (sm.ok && lastT && now > lastT) lidarRate = (sm.heading - lastH) * 1000.0f / (now - lastT);
+    else if (!sm.ok) lidarRate = 0;
+    lastH = sm.heading; lastT = now;
+  }
   if (!gyro.present) {  // with a gyro, the gyro steers (see loop)
     hold.onHeading(sm.heading, sm.ok, millis() / 1000.0f, sm.epoch);
   }
@@ -276,7 +284,7 @@ void setup() {
   // gyro first, while the car is surely standing still (bias calibration)
   if (gyro.begin(GYRO_SDA, GYRO_SCL)) {
     hold.gyroGains();
-    Serial.printf("gyro found (WHO_AM_I 0x%02X), bias %.2f deg/s\n", gyro.whoami, gyro.bias);
+    Serial.printf("gyro found (WHO_AM_I 0x%02X), bias %.2f deg/s (spread %.2f)\n", gyro.whoami, gyro.bias, gyro.bootSpread);
   }
   else Serial.println("no gyro on GPIO5/6, keep-straight uses the LiDAR");
   trim = constrain(prefs.getInt("trim", 0), -TRIM_MAX, TRIM_MAX);
@@ -423,7 +431,8 @@ void loop() {
   server.handleClient();
   wifiHousekeeping();
   if (millis() - lastCmd > 400 && hold.cmd != 's') command('s', 0, "timeout");
-  gyro.update(hold.cmd == 's');
+  bool lidarTurning = millis() - lastScanMs < 300 && fabsf(lidarRate) > 3;
+  gyro.update(hold.cmd == 's', lidarTurning);
   if (gyro.present) {  // steer from the gyro at 50 Hz
     static unsigned long lastG = 0;
     if (millis() - lastG >= 20) {
