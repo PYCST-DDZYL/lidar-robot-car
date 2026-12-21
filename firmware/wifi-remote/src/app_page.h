@@ -94,7 +94,7 @@ function connect(){
   if(typeof e.data=='string'){let m;try{m=JSON.parse(e.data)}catch(_){return}
    if(m.t=='st'){const wasGave=st.gaveUp;st=m;
     if(firstSt){$('sp').value=m.speed;$('tr').value=m.trim;setLbl();firstSt=false}
-    if(m.gaveUp&&!wasGave)toast('偏差超过 25°，保持直行已自动关闭（看看说明里的方向检查）');
+    if(m.gaveUp&&!wasGave)toast('偏差超过 25°，这一下先不修了；松开再按会重新锁定');
     if((m.lidar||m.gyro)&&m.tracking&&(m.cmd=='f'||m.cmd=='b'))errHist.push([performance.now(),m.err,m.hold]);}
    return}
   const b=new Uint8Array(e.data);if(b.length<10||b[0]!=76||b[1]!=68)return;

@@ -7,6 +7,11 @@
 // straight move starts again becomes the new target. The deviation is
 // tracked with hold on or off, so both can be compared.
 //
+// The integral part of the correction is what the two motors differ by. At
+// the end of every straight move it is remembered per direction (as a share
+// of the speed), so the next move starts with it instead of drifting while it
+// is learned again; main.cpp keeps it in flash.
+//
 // Corners q/e/z/c (forward-left/-right, back-left/-right) go that way: with a
 // heading, the car spins 45 deg on the spot (q, c: left; e, z: right; backing
 // toward the rear-left means pointing the nose front-right) and then drives
@@ -26,13 +31,21 @@ class DriveHold {
   float kp = 1.5f;        // PWM per degree of error
   float kd = 0.08f;       // PWM per (degree/second) of heading rate
   float ki = 1.2f;        // PWM per (degree*second): removes the steady offset
-  float maxI = 30;        // integral part limit, PWM
-  int maxCorr = 40;       // |u| limit, PWM
-  float giveUpDeg = 25;   // hold switches itself off past this (wrong sign / stuck)
+  // Cheap TT motors can differ by a third: the limits leave room for that.
+  // With the MPU6050 the heading comes 50x a second and its rate is clean, so
+  // it reacts hard and at once: the moment the nose starts to turn, the
+  // faster wheel is slowed (gyroGains, called by main.cpp).
+  void gyroGains() { kp = 4.0f; kd = 0.5f; ki = 2.0f; }
+  float maxI = 60;        // integral part limit, PWM
+  int maxCorr = 70;       // |u| limit, PWM
+  float giveUpDeg = 25;   // past this the current move goes uncorrected (wrong sign / stuck)
+  float maxLearned = 0.35f;  // learned motor difference limit, share of speed
   int minPwm = 120, maxPwm = 255;
 
   bool holdOn = true;      // on from boot; the page switch turns it off for comparisons
-  bool gaveUp = false;     // set when hold turned itself off
+  bool gaveUp = false;     // the current move went past giveUpDeg; cleared by the next move
+  float learned[2] = {0, 0};  // motor difference, share of speed: [0] forward, [1] backward
+  bool learnedChanged = false;  // main.cpp saves it and clears this
   char cmd = 's';          // f b l r s, arcs q e z c
   float target = 0;        // locked heading, deg
   float err = 0;           // heading - target, deg (+ = drifted left)
@@ -43,16 +56,18 @@ class DriveHold {
   float diagDeg = 45;      // how far a corner turns
   float diagTol = 6;       // spin until this close, deg
 
-  // New command from the user. heading = latest heading estimate.
-  void setCommand(char c, float heading, bool headingOk) {
+  // New command from the user. heading = latest heading estimate, speed = PWM.
+  void setCommand(char c, float heading, bool headingOk, int speed = 150) {
     bool corner = c == 'q' || c == 'e' || c == 'z' || c == 'c';
+    if (c != cmd) learn();
+    spd = speed > 0 ? speed : 150;
     if (corner && c != cmd) {
       diag = headingOk;
       diagGo = false;
       // q forward-left, c back-right: nose left (+); e, z: nose right (-)
       target = wrap(heading + ((c == 'q' || c == 'c') ? diagDeg : -diagDeg));
       err = wrap(heading - target);
-      tracking = false; u = 0; lastErr = 0; lastT = -1; integ = 0;
+      tracking = false; u = 0; lastErr = 0; lastT = -1; integ = 0; gaveUp = false;
     }
     if (!corner) diag = false;
     bool straight = (c == 'f' || c == 'b');
@@ -60,8 +75,9 @@ class DriveHold {
     if (straight && (!wasStraight || c != cmd)) {
       // Lock on the 2nd fresh heading, not now: the last one is up to 0.1 s
       // old and a turn may still be smeared into the current LiDAR turn.
-      tracking = false; settle = 2;
-      u = 0; lastErr = 0; lastT = -1; integ = 0;
+      tracking = false; settle = 2; gaveUp = false;
+      lastErr = 0; lastT = -1;
+      seed(c == 'f' ? 0 : 1);  // known motor difference from the first moment
     }
     if (!straight && !corner) { tracking = false; u = 0; }
     cmd = c;
@@ -76,7 +92,8 @@ class DriveHold {
       err = wrap(heading - target);
       if (!diagGo) {
         if (fabsf(err) > diagTol) return;  // still spinning
-        diagGo = true; tracking = true; lastT = -1; lastErr = err; integ = 0;
+        diagGo = true; tracking = true; lastT = -1; lastErr = err; lockT = t;
+        seed(dirOf(cmd));
       }
       steer(t);
       return;
@@ -85,7 +102,7 @@ class DriveHold {
     if (!ok) { u = 0; return; }   // no trusted heading: drive uncorrected
     if (!tracking) {
       if (settle > 0 && --settle > 0) return;
-      target = heading; tracking = true; lastT = -1; lastErr = 0; integ = 0;
+      target = heading; tracking = true; lastT = -1; lastErr = 0; lockT = t;
     }
     err = wrap(heading - target);
     steer(t);
@@ -96,13 +113,36 @@ class DriveHold {
     float dt = (lastT >= 0 && t > lastT) ? t - lastT : 0;
     float rate = dt > 0 ? (err - lastErr) / dt : 0;
     lastErr = err; lastT = t;
-    if (!holdOn) { u = 0; integ = 0; return; }
-    if (fabsf(err) > giveUpDeg) { holdOn = false; gaveUp = true; u = 0; integ = 0; return; }
+    if (!holdOn || gaveUp) { u = 0; integ = 0; return; }
+    if (fabsf(err) > giveUpDeg) { gaveUp = true; u = 0; integ = 0; return; }
     integ += ki * err * dt;
     if (integ > maxI) integ = maxI;
     if (integ < -maxI) integ = -maxI;
     float v = kp * err + kd * rate + integ;
     u = v > maxCorr ? maxCorr : (v < -maxCorr ? -maxCorr : v);
+  }
+
+  // 0 = forward, 1 = backward, for a straight move or a corner's drive phase
+  static int dirOf(char c) { return (c == 'f' || c == 'q' || c == 'e') ? 0 : 1; }
+
+  // Start a straight move with the remembered motor difference.
+  void seed(int d) {
+    integ = holdOn ? learned[d] * spd : 0;
+    if (integ > maxI) integ = maxI;
+    if (integ < -maxI) integ = -maxI;
+    u = integ;
+  }
+
+  // A straight move ends: remember what the integral settled on. Only after
+  // a second of tracking with hold on, so it had time to settle.
+  void learn() {
+    bool straight = cmd == 'f' || cmd == 'b' || (diag && diagGo);
+    if (!straight || !tracking || !holdOn || gaveUp || lastT - lockT < 1.0f) return;
+    int d = dirOf(cmd);
+    float v = learned[d] + 0.6f * (integ / spd - learned[d]);
+    if (v > maxLearned) v = maxLearned;
+    if (v < -maxLearned) v = -maxLearned;
+    if (fabsf(v - learned[d]) > 0.005f) { learned[d] = v; learnedChanged = true; }
   }
 
   // A heading was lost mid-corner (LiDAR gap): finish it as an arc.
@@ -154,7 +194,8 @@ class DriveHold {
   }
 
  private:
-  float lastErr = 0, lastT = -1, integ = 0;
+  float lastErr = 0, lastT = -1, integ = 0, lockT = 0;
+  int spd = 150;
   int settle = 0;  // fresh headings to wait for before locking
   unsigned lastEpoch = 0;
 };

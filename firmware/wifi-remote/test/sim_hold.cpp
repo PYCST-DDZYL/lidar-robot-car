@@ -52,14 +52,15 @@ static int scan(const Car &c, double mountDeg, uint16_t *ang, uint16_t *dist) {
 }
 
 // Wheel speed m/s from PWM: dead below 100, linear to vmax at 255.
-static double VMAX = 0.5, LEFT_GAIN = 0.90;
+static double VMAX = 0.5, LEFT_GAIN = 0.90, TAU = 0.1;
 static double wheel(int pwm, double gain) {
   int a = abs(pwm);
   if (a < 100) return 0;
   return (pwm > 0 ? 1 : -1) * gain * VMAX * (a - 100) / 155.0;
 }
 
-struct Result { double headingErr, lateral, estErr, turnDeg, moveDeg, moved; };
+struct Result { double headingErr, lateral, estErr, turnDeg, moveDeg, moved, peak; };
+static DriveHold *keep = nullptr;  // set: runs share one controller (what it learned carries over)
 static bool GYRO = false;  // heading from a simulated gyro at 50 Hz instead of LiDAR matching
 
 // Drive `cmds` (char, seconds) and report heading error vs the target the
@@ -68,8 +69,10 @@ static Result run(bool hold, double mountDeg, const char *label, std::vector<std
                   bool verbose = false) {
   static ScanMatcher sm;
   sm = ScanMatcher();
-  DriveHold h;
+  DriveHold local;
+  DriveHold &h = keep ? *keep : local;
   h.holdOn = hold;
+  double peak = 0;
   Car c{0, -1.0, M_PI / 2};  // facing +y
   const double L = 0.13;     // wheelbase
   static uint16_t ang[450], dist[450];
@@ -79,11 +82,13 @@ static Result run(bool hold, double mountDeg, const char *label, std::vector<std
   double est0 = sm.heading - c.psi * 180 / M_PI;  // estimate offset vs truth
   std::normal_distribution<double> gnoise(0, 0.15);
   auto gyroHeading = [&]() { return c.psi * 180 / M_PI + 0.05 * t + gnoise(rng); };  // drift 0.05 deg/s
-  double nextGyro = 0;
+  double nextGyro = 0, vl = 0, vr = 0;
   for (auto &cmd : cmds) {
+    if (GYRO) h.gyroGains();
+    if (GYRO && getenv("KP")) { h.kp = atof(getenv("KP")); h.kd = atof(getenv("KD")); }
     if (GYRO) h.setCommand(cmd.first, gyroHeading(), true);
     else h.setCommand(cmd.first, sm.heading, sm.ok);
-    if (cmd.first == 'f' || cmd.first == 'b') { truthAtLock = c.psi; x0 = c.x; }
+    if (cmd.first == 'f' || cmd.first == 'b') { truthAtLock = c.psi; x0 = c.x; peak = 0; }
     double end = t + cmd.second;
     while (t < end) {
       if (GYRO && t >= nextGyro) { h.onHeading(gyroHeading(), true, t, 0); nextGyro += 0.02; }
@@ -96,22 +101,24 @@ static Result run(bool hold, double mountDeg, const char *label, std::vector<std
                             c.psi * 180 / M_PI + est0, h.err, h.u, sm.ok);
       }
       Wheels w = h.wheels(150, 0);
-      double vl = wheel(w.left, LEFT_GAIN), vr = wheel(w.right, 1.0);  // left motor weaker
+      // left motor weaker; wheels follow the PWM with a lag (TT gear motors ~0.1 s)
+      vl += (wheel(w.left, LEFT_GAIN) - vl) * 0.01 / TAU; vr += (wheel(w.right, 1.0) - vr) * 0.01 / TAU;
       double v = (vl + vr) / 2, om = (vr - vl) / L;
       c.x += v * cos(c.psi) * 0.01; c.y += v * sin(c.psi) * 0.01; c.psi += om * 0.01;
       t += 0.01;
+      if (cmd.first == 'f' || cmd.first == 'b') peak = fmax(peak, fabs(c.psi - truthAtLock) * 180 / M_PI);
     }
   }
   double trueErr = (c.psi - truthAtLock) * 180 / M_PI;
   double dx = c.x - start.x, dy = c.y - start.y;
   double wrapD = [](double a) { while (a > 180) a -= 360; while (a < -180) a += 360; return a; }((atan2(dy, dx) - start.psi) * 180 / M_PI);
-  Result r{trueErr, c.x - x0, (sm.heading - est0) - c.psi * 180 / M_PI, (c.psi - start.psi) * 180 / M_PI, wrapD, hypot(dx, dy)};
+  Result r{trueErr, c.x - x0, (sm.heading - est0) - c.psi * 180 / M_PI, (c.psi - start.psi) * 180 / M_PI, wrapD, hypot(dx, dy), peak};
   if (strchr("qezc", cmds[0].first))
     printf("%-34s hold %-3s  turned %+6.1f deg, moved %.2f m toward %+6.1f deg (car frame, left +)\n", label,
            hold ? "ON" : "off", r.turnDeg, r.moved, r.moveDeg);
   else
-    printf("%-34s hold %-3s  heading off %+6.1f deg  sideways %+5.2f m  estimate error %+5.2f deg  (keyframes %u, bad matches %u)\n",
-           label, hold ? "ON" : "off", r.headingErr, r.lateral, r.estErr, sm.keyframes, sm.fails);
+    printf("%-34s hold %-3s  heading off %+6.1f deg (worst %4.1f)  sideways %+5.2f m  estimate error %+5.2f deg  (keyframes %u, bad matches %u)\n",
+           label, hold ? "ON" : "off", r.headingErr, r.peak, r.lateral, r.estErr, sm.keyframes, sm.fails);
   return r;
 }
 
@@ -179,6 +186,36 @@ int main() {
   expect(fabs(ge.headingErr) < 2.0, "gyro: fast motors stable");
   VMAX = 0.5; LEFT_GAIN = 0.75; Result gf = run(true, 0, "GYRO left motor 25% weak, 4 s", {{'f', 4}});
   expect(fabs(gf.headingErr) < 2.0, "gyro: big mismatch");
+  VMAX = 0.5; LEFT_GAIN = 0.65; Result gg = run(true, 0, "GYRO left motor 35% weak, 4 s", {{'f', 4}});
+  expect(fabs(gg.headingErr) < 2.0, "gyro: very big mismatch still held");
+  // the motor difference is remembered: the 2nd and 3rd press barely drift
+  {
+    DriveHold shared; keep = &shared; LEFT_GAIN = 0.75;
+    Result p1 = run(true, 0, "GYRO 25% weak, 1st press", {{'s', 0.3}, {'f', 3}});
+    Result p2 = run(true, 0, "GYRO 25% weak, 2nd press", {{'s', 0.3}, {'f', 3}});
+    Result p3 = run(true, 0, "GYRO 25% weak, 3rd press", {{'s', 0.3}, {'f', 3}});
+    Result p4 = run(true, 0, "GYRO 25% weak, back 1st", {{'s', 0.3}, {'b', 3}});
+    Result p5 = run(true, 0, "GYRO 25% weak, back 2nd", {{'s', 0.3}, {'b', 3}});
+    expect(p3.peak <= p1.peak && p3.peak < 1.0, "learned difference: later presses drift less");
+    expect(p5.peak <= p4.peak && p5.peak < 1.0, "learned difference backward too");
+    expect(shared.learned[0] > 0.02, "learned forward difference has the right sign (weak left -> left faster)");
+    keep = nullptr; LEFT_GAIN = 0.90;
+  }
+  // sluggish motors (twice the lag) must not make the strong gains swing
+  TAU = 0.25; LEFT_GAIN = 0.75;
+  Result gl = run(true, 0, "GYRO sluggish motors, 25% weak, 4 s", {{'f', 4}});
+  expect(fabs(gl.headingErr) < 2.0 && gl.peak < 4.0, "gyro: no swinging with slow motors");
+  VMAX = 0.9; Result gm = run(true, 0, "GYRO sluggish + fast motors, 4 s", {{'f', 4}});
+  expect(fabs(gm.headingErr) < 2.0 && gm.peak < 4.0, "gyro: no swinging, fast and slow to respond");
+  TAU = 0.1; VMAX = 0.5; LEFT_GAIN = 0.90;
+  // past 25 deg the move goes uncorrected, but the switch stays on
+  {
+    DriveHold h; h.setCommand('f', 0, true); h.onHeading(0, true, 0.0f); h.onHeading(0, true, 0.02f);
+    h.onHeading(30, true, 0.04f);
+    expect(h.gaveUp && h.holdOn && h.u == 0, "give up: this move only, switch stays on");
+    h.setCommand('s', 30, true); h.setCommand('f', 30, true);
+    expect(!h.gaveUp, "next move corrects again");
+  }
   // corners: spin 45 deg, then drive that way (front-left = +45, rear-left = +135, ...)
   for (auto cc : {std::make_pair('q', 45.0), std::make_pair('e', -45.0), std::make_pair('z', 135.0), std::make_pair('c', -135.0)}) {
     char lab[64];

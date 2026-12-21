@@ -114,20 +114,20 @@ void command(char d, int s, const char *from) {
   if (!d || !strchr("fblrsqezc", d)) { d = 's'; s = 0; }  // unknown: stop, keep speed
   if (s > 0) speed = constrain(s, MIN_PWM, MAX_PWM);
   if (d != hold.cmd) Serial.printf("cmd %c speed %d hold %d from %s\n", d, speed, hold.holdOn, from);
-  hold.setCommand(d, headingNow(), headingOk());
+  hold.setCommand(d, headingNow(), headingOk(), speed);
   lastCmd = millis();
   applyDrive();
 }
 
 void sendStatus() {
-  char j[300];
+  char j[400];
   bool lidarOn = millis() - lastScanMs < 1000;
   snprintf(j, sizeof j,
            "{\"t\":\"st\",\"hold\":%d,\"gaveUp\":%d,\"cmd\":\"%c\",\"tracking\":%d,\"err\":%.2f,"
            "\"heading\":%.2f,\"u\":%.1f,\"ok\":%d,\"lidar\":%d,\"rms\":%.3f,\"ms\":%.1f,"
-           "\"speed\":%d,\"trim\":%d,\"pin\":%d,\"gyro\":%d,\"lidarHeading\":%.2f,\"rst\":\"%s\",\"bo\":%u,\"up\":%lu}",
+           "\"speed\":%d,\"trim\":%d,\"lf\":%.3f,\"lb\":%.3f,\"pin\":%d,\"gyro\":%d,\"lidarHeading\":%.2f,\"rst\":\"%s\",\"bo\":%u,\"up\":%lu}",
            hold.holdOn, hold.gaveUp, hold.cmd, hold.tracking, hold.err, headingNow(), hold.u, sm.ok, lidarOn,
-           sm.rms, sm.matchMs, speed, trim, lidarRx, gyro.present, sm.heading, resetName, brownouts, millis() / 1000);
+           sm.rms, sm.matchMs, speed, trim, hold.learned[0], hold.learned[1], lidarRx, gyro.present, sm.heading, resetName, brownouts, millis() / 1000);
   ws.broadcastTXT(j);
 }
 
@@ -273,7 +273,10 @@ void setup() {
   if (rr == ESP_RST_BROWNOUT) prefs.putUInt("brownouts", brownouts);
   Serial.printf("reset reason: %s, brownouts so far %u\n", resetName, brownouts);
   // gyro first, while the car is surely standing still (bias calibration)
-  if (gyro.begin(GYRO_SDA, GYRO_SCL)) Serial.printf("gyro found (WHO_AM_I 0x%02X), bias %.2f deg/s\n", gyro.whoami, gyro.bias);
+  if (gyro.begin(GYRO_SDA, GYRO_SCL)) {
+    hold.gyroGains();
+    Serial.printf("gyro found (WHO_AM_I 0x%02X), bias %.2f deg/s\n", gyro.whoami, gyro.bias);
+  }
   else Serial.println("no gyro on GPIO5/6, keep-straight uses the LiDAR");
   trim = constrain(prefs.getInt("trim", 0), -TRIM_MAX, TRIM_MAX);
   if (prefs.getUChar("wheelmap", 0) < 3) {
@@ -285,6 +288,10 @@ void setup() {
     prefs.putUChar("wheelmap", 3);
   }
   Serial.printf("trim %d (from flash)\n", trim);
+  // motor difference keep-straight learned on earlier drives
+  hold.learned[0] = constrain(prefs.getFloat("learnF", 0), -hold.maxLearned, hold.maxLearned);
+  hold.learned[1] = constrain(prefs.getFloat("learnB", 0), -hold.maxLearned, hold.maxLearned);
+  Serial.printf("learned motor difference: forward %+.3f, backward %+.3f\n", hold.learned[0], hold.learned[1]);
   neopixelWrite(RGB_PIN, 20, 20, 0);  // yellow = connecting
 
   bool home = false;
@@ -419,6 +426,11 @@ void loop() {
     hold.lostHeading(); applyDrive();  // LiDAR gap: no stale steering, a corner finishes as an arc
   }
   rampWheels();
+  if (hold.learnedChanged && hold.cmd == 's') {  // keep what keep-straight learned (only when stopped)
+    hold.learnedChanged = false;
+    prefs.putFloat("learnF", hold.learned[0]); prefs.putFloat("learnB", hold.learned[1]);
+    Serial.printf("learned motor difference saved: forward %+.3f, backward %+.3f\n", hold.learned[0], hold.learned[1]);
+  }
   static unsigned long lastSt = 0;  // status even without LiDAR, for the page
   if (millis() - lastSt > 500) { lastSt = millis(); if (ws.connectedClients() > 0 && millis() - lastScanMs > 500) sendStatus(); }
   delay(2);
