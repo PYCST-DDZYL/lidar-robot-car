@@ -23,6 +23,7 @@
 #include "scanmatch.h"
 #include "gyro.h"
 #include "hold.h"
+#include "selftest.h"
 #include "app_page.h"
 #include <Preferences.h>
 #include <WiFi.h>
@@ -53,7 +54,7 @@ const int GYRO_SDA = 5, GYRO_SCL = 6;  // MPU6050 I2C
 ScanMatcher sm;
 DriveHold hold;
 Gyro gyro;  // MPU6050 on GPIO5/6: if present it steers keep-straight (faster, needs no walls)
-float lidarRate = 0;  // deg/s from successive LiDAR headings
+SelfTest selfTest;
 float headingNow() { return gyro.present ? gyro.heading : sm.heading; }
 bool headingOk() { return gyro.present || sm.ok; }
 unsigned long lastScanMs = 0;  // when the last LiDAR turn arrived
@@ -69,10 +70,10 @@ bool refuseRemote() {
   return true;
 }
 
-// Any nonzero command is lifted to at least MIN_PWM; 0 stays 0 (stopped).
+// Any nonzero command is lifted to at least the floor; 0 stays 0 (stopped).
 int pwm(int s) {
   if (s == 0) return 0;
-  int m = constrain(abs(s), MIN_PWM, MAX_PWM);
+  int m = constrain(abs(s), selfTest.running ? 60 : hold.minPwm, MAX_PWM);
   return s > 0 ? m : -m;
 }
 void motorA(int s) { s = pwm(s); analogWrite(IN1, s > 0 ? s : 0); analogWrite(IN2, s < 0 ? -s : 0); }
@@ -112,6 +113,7 @@ uint32_t brownouts = 0;
 
 // One drive command from a button / key: d = f b l r s, s = speed (0 = keep).
 void command(char d, int s, const char *from) {
+  selfTest.stop();  // any button ends a running self-test
   if (!d || !strchr("fblrsqezc", d)) { d = 's'; s = 0; }  // unknown: stop, keep speed
   if (s > 0) speed = constrain(s, MIN_PWM, MAX_PWM);
   if (d != hold.cmd) Serial.printf("cmd %c speed %d hold %d from %s\n", d, speed, hold.holdOn, from);
@@ -121,15 +123,83 @@ void command(char d, int s, const char *from) {
 }
 
 void sendStatus() {
-  char j[512];
+  char j[600];
   bool lidarOn = millis() - lastScanMs < 1000;
   snprintf(j, sizeof j,
            "{\"t\":\"st\",\"hold\":%d,\"gaveUp\":%d,\"cmd\":\"%c\",\"tracking\":%d,\"err\":%.2f,\"lat\":%.3f,"
            "\"heading\":%.2f,\"u\":%.1f,\"ok\":%d,\"lidar\":%d,\"rms\":%.3f,\"ms\":%.1f,"
-           "\"speed\":%d,\"trim\":%d,\"lf\":%.3f,\"lb\":%.3f,\"pin\":%d,\"gyro\":%d,\"lidarHeading\":%.2f,\"rst\":\"%s\",\"bo\":%u,\"up\":%lu,\"gb\":%.2f,\"rz\":%u}",
+           "\"speed\":%d,\"trim\":%d,\"lf\":%.3f,\"lb\":%.3f,\"pin\":%d,\"gyro\":%d,\"lidarHeading\":%.2f,\"rst\":\"%s\",\"bo\":%u,\"up\":%lu,\"gb\":%.2f,\"rz\":%u,\"gs\":%.2f,\"L\":%d,\"R\":%d,\"test\":%d}",
            hold.holdOn, hold.gaveUp, hold.cmd, hold.tracking, hold.err, hold.lateral, headingNow(), hold.u, sm.ok, lidarOn,
-           sm.rms, sm.matchMs, speed, trim, hold.learned[0], hold.learned[1], lidarRx, gyro.present, sm.heading, resetName, brownouts, millis() / 1000, gyro.bias, gyro.rezeros);
+           sm.rms, sm.matchMs, speed, trim, hold.learned[0], hold.learned[1], lidarRx, gyro.present, sm.heading, resetName, brownouts, millis() / 1000, gyro.bias, gyro.rezeros, gyro.spread, outL, outR, selfTest.running);
   ws.broadcastTXT(j);
+}
+
+// Keep-straight values that can be changed over WiFi ("tune kp 3.5"), kept in
+// flash. "tune reset" goes back to the ones in hold.h. Raise TUNE_VERSION when
+// those change, so old saved values do not hide the new ones.
+const int TUNE_VERSION = 1;
+struct Tune { const char *name; float lo, hi; };
+const Tune TUNES[] = {{"kp", 0, 12}, {"ki", 0, 8}, {"kd", 0, 3}, {"floor", 60, 160}, {"brake", 0, 4}};
+void setTune(const char *name, float v) {
+  if (!strcmp(name, "kp")) hold.kp = v;
+  else if (!strcmp(name, "ki")) hold.ki = v;
+  else if (!strcmp(name, "kd")) hold.kd = v;
+  else if (!strcmp(name, "floor")) hold.minPwm = (int)v;
+  else if (!strcmp(name, "brake")) hold.brakeGain = v;
+}
+void loadTunes() {
+  bool cur = prefs.getInt("tunever", 0) == TUNE_VERSION;
+  for (auto &t : TUNES) {
+    if (!prefs.isKey(t.name)) continue;
+    if (cur) setTune(t.name, constrain(prefs.getFloat(t.name, t.lo), t.lo, t.hi));
+    else prefs.remove(t.name);
+  }
+  if (!cur) prefs.putInt("tunever", TUNE_VERSION);
+}
+void sendTunes() {
+  char j[160];
+  snprintf(j, sizeof j, "{\"t\":\"tune\",\"kp\":%.2f,\"ki\":%.2f,\"kd\":%.2f,\"floor\":%d,\"brake\":%.2f}",
+           hold.kp, hold.ki, hold.kd, hold.minPwm, hold.brakeGain);
+  ws.broadcastTXT(j);
+  Serial.println(j);
+}
+void handleTune(const char *name, float v) {
+  if (hold.cmd != 's' || selfTest.running) return;  // only while stopped
+  if (!strcmp(name, "reset")) {
+    for (auto &t : TUNES) prefs.remove(t.name);
+    DriveHold d;
+    if (gyro.present) d.gyroGains();
+    hold.kp = d.kp; hold.ki = d.ki; hold.kd = d.kd; hold.minPwm = d.minPwm; hold.brakeGain = d.brakeGain;
+  } else {
+    for (auto &t : TUNES)
+      if (!strcmp(name, t.name) && !isnan(v)) {
+        v = constrain(v, t.lo, t.hi);
+        setTune(name, v); prefs.putFloat(name, v);
+      }
+  }
+  sendTunes();
+}
+
+// Runs the self-test wheels and reports each finished step.
+void runSelfTest() {
+  static bool was = false;
+  int l, r;
+  if (selfTest.running || was) {
+    bool done = selfTest.tick(millis(), gyro.rate, gyro.heading, l, r);
+    if (hold.cmd == 's') {  // else a button took over: its wheels stay
+      targetL = l; targetR = r;
+      if (!l && !r && (outL || outR)) { outL = outR = 0; drive(0, 0); }
+    }
+    if (done) {
+      char j[200];
+      snprintf(j, sizeof j, "{\"t\":\"cal\",\"i\":%d,\"n\":%d,\"L\":%d,\"R\":%d,\"rate\":%.2f,\"dist\":%.3f,\"gturn\":%.1f,\"lturn\":%.1f}",
+               selfTest.rep.i, SelfTest::STEPS, selfTest.rep.l, selfTest.rep.r, selfTest.rep.rate, selfTest.rep.dist,
+               selfTest.rep.gTurn, selfTest.rep.lTurn);
+      ws.broadcastTXT(j);
+      Serial.println(j);
+    }
+  }
+  was = selfTest.running;
 }
 
 void handleCmd() {
@@ -170,13 +240,7 @@ void onTurn() {
   unsigned long t0 = micros();
   sm.update(ang, dst, n);
   sm.matchMs = (micros() - t0) / 1000.0f;
-  {  // LiDAR turn rate, so the gyro does not re-zero while the car is turned by hand
-    static float lastH = 0; static unsigned long lastT = 0;
-    unsigned long now = millis();
-    if (sm.ok && lastT && now > lastT) lidarRate = (sm.heading - lastH) * 1000.0f / (now - lastT);
-    else if (!sm.ok) lidarRate = 0;
-    lastH = sm.heading; lastT = now;
-  }
+  if (sm.ok) selfTest.lidarPose(sm.posX, sm.posY, sm.heading);
   if (!gyro.present) {  // with a gyro, the gyro steers (see loop)
     hold.onHeading(sm.heading, sm.ok, millis() / 1000.0f, sm.epoch);
   }
@@ -306,6 +370,7 @@ void setup() {
   }
   Serial.printf("trim %d (from flash)\n", trim);
   // motor difference keep-straight learned on earlier drives
+  loadTunes();
   hold.learned[0] = constrain(prefs.getFloat("learnF", 0), -hold.maxLearned, hold.maxLearned);
   hold.learned[1] = constrain(prefs.getFloat("learnB", 0), -hold.maxLearned, hold.maxLearned);
   Serial.printf("learned motor difference: forward %+.3f, backward %+.3f\n", hold.learned[0], hold.learned[1]);
@@ -386,8 +451,11 @@ void setup() {
       char msg[40];
       size_t n = len < sizeof msg - 1 ? len : sizeof msg - 1;
       memcpy(msg, data, n); msg[n] = 0;
-      char c; int v;
+      char c; int v; char name[12]; float fv = NAN;
       if (sscanf(msg, "cmd %c %d", &c, &v) == 2) command(c, v, "ws");
+      else if (!strcmp(msg, "selftest start")) { if (hold.cmd == 's') selfTest.start(millis()); }
+      else if (!strcmp(msg, "selftest")) selfTest.keepAlive(millis());
+      else if (sscanf(msg, "tune %11s %f", name, &fv) >= 1) handleTune(name, fv);
       else if (sscanf(msg, "hold %d", &v) == 1) {
         hold.holdOn = v != 0;
         hold.gaveUp = false;
@@ -431,8 +499,8 @@ void loop() {
   server.handleClient();
   wifiHousekeeping();
   if (millis() - lastCmd > 400 && hold.cmd != 's') command('s', 0, "timeout");
-  bool lidarTurning = millis() - lastScanMs < 300 && fabsf(lidarRate) > 3;
-  gyro.update(hold.cmd == 's', lidarTurning);
+  gyro.update(hold.cmd == 's' && targetL == 0 && targetR == 0, sm.ok && millis() - lastScanMs < 300, sm.heading);
+  runSelfTest();
   if (gyro.present) {  // steer from the gyro at 50 Hz
     static unsigned long lastG = 0;
     if (millis() - lastG >= 20) {

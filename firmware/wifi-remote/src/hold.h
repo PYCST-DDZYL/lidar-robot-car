@@ -43,22 +43,22 @@ class DriveHold {
   // The gyro heading is never stale, so the move locks the moment it is
   // pressed (or, still turning from a spin, the moment that turn is stopped).
   // Recorded on the real car (2026-12-20): giving up at 25 deg let it spin
-  // 100 deg; a ±70 correction with the slow wheel held at minPwm was not
-  // enough; backward swung ±15 deg. So with the gyro: never give up, the slow
-  // wheel may go down to a stop, more damping (kd).
+  // 100 deg, and backward swung ±15 deg. So with the gyro: never give up, more
+  // damping (kd). Both wheels keep running: with one stopped, the other at
+  // full power could not turn the car (it just stood there).
   void gyroGains() {
     kp = 4.0f; kd = 0.8f; ki = 1.5f; lockAtPress = true;
-    giveUpDeg = 1e9f; maxCorr = 160; maxI = 90; maxLearned = 0.5f; slowToStop = true;
+    giveUpDeg = 1e9f; maxCorr = 100; maxI = 90; maxLearned = 0.5f;
   }
   bool lockAtPress = false;
-  bool slowToStop = false;  // the slower wheel may go under minPwm (down to 0) when needed
   float stillRate = 15;     // deg/s: turning slower than this counts as not turning
   float brakeGain = 1.0f;   // PWM per deg/s, stopping a leftover turn before locking
   float maxI = 60;        // integral part limit, PWM
   int maxCorr = 70;       // |u| limit, PWM
   float giveUpDeg = 25;   // past this the current move goes uncorrected (wrong sign / stuck)
   float maxLearned = 0.35f;  // learned motor difference limit, share of speed
-  int minPwm = 120, maxPwm = 255;
+  int minPwm = 120, maxPwm = 255;  // minPwm: slowest the slower wheel gets
+  static const int SPIN_MIN = 120;   // spins on the spot need at least this to start
 
   bool holdOn = true;      // on from boot; the page switch turns it off for comparisons
   bool gaveUp = false;     // the current move went past giveUpDeg; cleared by the next move
@@ -121,7 +121,7 @@ class DriveHold {
       if (fabsf(yawRate) < stillRate || t - pressT > 0.6f) { lock(heading); lockT = t; }
       else {
         float v = brakeGain * yawRate;  // turning left (+): u > 0 turns it right
-        u = v > maxCorr ? maxCorr : (v < -maxCorr ? -maxCorr : v);
+        u = clampTo(v, corrLimit());
         return;
       }
     }
@@ -149,6 +149,13 @@ class DriveHold {
     steer(t);
   }
 
+  // Largest correction the wheels can really make: one at minPwm, one at maxPwm.
+  float corrLimit() const {
+    float w = (maxPwm - minPwm) / 2.0f;
+    return maxCorr < w ? maxCorr : w;
+  }
+  static float clampTo(float v, float lim) { return v > lim ? lim : (v < -lim ? -lim : v); }
+
   // PID on err (deg) toward target, sets u.
   void steer(float t) {
     float dt = (lastT >= 0 && t > lastT) ? t - lastT : 0;
@@ -156,11 +163,12 @@ class DriveHold {
     lastErr = err; lastT = t;
     if (!holdOn || gaveUp) { u = 0; integ = 0; return; }
     if (fabsf(err) > giveUpDeg) { gaveUp = true; u = 0; integ = 0; return; }
-    integ += ki * err * dt;
-    if (integ > maxI) integ = maxI;
-    if (integ < -maxI) integ = -maxI;
+    float lim = corrLimit(), step = ki * err * dt;
     float v = kp * err + kd * rate + integ;
-    u = v > maxCorr ? maxCorr : (v < -maxCorr ? -maxCorr : v);
+    // at the limit, do not wind the integral up further: it would swing back
+    if (!((v > lim && step > 0) || (v < -lim && step < 0))) integ += step;
+    integ = clampTo(integ, maxI < lim ? maxI : lim);
+    u = clampTo(kp * err + kd * rate + integ, lim);
   }
 
   // The car moved ds metres (LiDAR, since the last call): add the sideways part.
@@ -183,9 +191,7 @@ class DriveHold {
 
   // Start a straight move with the remembered motor difference.
   void seed(int d) {
-    integ = holdOn ? learned[d] * spd : 0;
-    if (integ > maxI) integ = maxI;
-    if (integ < -maxI) integ = -maxI;
+    integ = holdOn ? clampTo(learned[d] * spd, maxI < corrLimit() ? maxI : corrLimit()) : 0;
     u = integ;
   }
 
@@ -210,6 +216,7 @@ class DriveHold {
 
   Wheels wheels(int speed, int trim) const {
     int s = speed, t = speed * 3 / 4;
+    if (t < SPIN_MIN) t = SPIN_MIN;
     char m = cmd;
     if (diag) {
       if (!diagGo) return err < 0 ? Wheels{-t, t} : Wheels{t, -t};  // err < 0: target is to the left
@@ -228,11 +235,8 @@ class DriveHold {
         if (hi > maxPwm) { l -= hi - maxPwm; r -= hi - maxPwm; }
         if (l > maxPwm) l = maxPwm;
         if (r > maxPwm) r = maxPwm;
-        // with slowToStop the slower wheel keeps what is left of the
-        // difference, down to a stop (the car pivots back); else minPwm
-        // (main.cpp lifts anything nonzero to minPwm: so stop it or minPwm)
-        if (l < minPwm) l = (slowToStop && l < minPwm / 2) ? 0 : minPwm;
-        if (r < minPwm) r = (slowToStop && r < minPwm / 2) ? 0 : minPwm;
+        if (l < minPwm) l = minPwm;
+        if (r < minPwm) r = minPwm;
         int sign = m == 'f' ? 1 : -1;
         // backward: same left-right difference turns the car the same way
         if (sign < 0) { float tmp = l; l = r; r = tmp; }

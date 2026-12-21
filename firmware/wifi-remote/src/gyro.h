@@ -4,8 +4,8 @@
 //
 // Bias: averaged for ~1.5 s at boot, retried (up to ~6 s) while the readings
 // say the car is being moved. Then, whenever the car is stopped and the
-// readings are steady (and the LiDAR, if running, does not see it turn), the
-// bias is set again from the last 0.8 s. Recorded 2026-12-20: a boot while the
+// LiDAR sees no turn over 1 s (or, without LiDAR, the readings are steady), the
+// bias is set again from that second. Recorded 2026-12-20: a boot while the
 // car was being put down gave a bias 38 deg/s off, so the heading ran away
 // and keep-straight steered the car in circles; this re-zero fixes that the
 // first time the car stands still.
@@ -51,12 +51,15 @@ class Gyro {
   }
 
   float bootSpread = 0;     // deg/s spread of the boot readings (still: ~0.1)
+  float spread = 0;         // same, over the last second parked
   uint32_t rezeros = 0;     // times the bias was set again while stopped
   static constexpr float STEADY = 0.6f;  // deg/s spread: below this the car is standing still
 
-  // Call often (>= 100 Hz). stopped = car not commanded to move. turning =
-  // something else (the LiDAR) sees the car turn: no re-zero then.
-  void update(bool stopped, bool turning = false) {
+  // Call often (>= 100 Hz). stopped = car not commanded to move. lidarOk /
+  // lidarHeading: a second opinion on whether it really stands still. Parked,
+  // the LiDAR heading jitters ~0.5 deg from turn to turn, so only its change
+  // over the whole second counts, not turn by turn.
+  void update(bool stopped, bool lidarOk = false, float lidarHeading = 0) {
     if (!present) return;
     unsigned long now = micros();
     if (now - lastUs < 4000) return;  // ~250 Hz max
@@ -65,24 +68,28 @@ class Gyro {
     float r;
     if (!readRate(r)) { errors++; return; }
     rate = r - bias;
-    // re-zero: 0.8 s of steady readings while stopped -> that is the bias
-    if (stopped && !turning) {
-      if (winN == 0) winStart = now;
+    if (!stopped) { winN = 0; stopUs = now; }
+    else if (now - stopUs > 300000UL) {  // coasting is over
+      if (winN == 0) { winStart = now; winSum = winSum2 = 0; winLidar = lidarOk; winH = lidarHeading; }
       winSum += r; winSum2 += r * r; winN++;
-      if (now - winStart > 800000UL && winN > 50) {
-        float m = winSum / winN, sd = sqrtf(fmaxf(0, winSum2 / winN - m * m));
-        if (sd < STEADY) { bias = m; rate = r - bias; rezeros++; }
-        winN = 0; winSum = winSum2 = 0;
+      if (!lidarOk) winLidar = false;
+      if (now - winStart > 1000000UL) {
+        float m = winSum / winN;
+        spread = sqrtf(fmaxf(0, winSum2 / winN - m * m));
+        bool still = winLidar ? fabsf(lidarHeading - winH) < 2.0f && spread < 5 : spread < STEADY;
+        if (still && winN > 50) { bias = m; rate = r - bias; rezeros++; }
+        winN = 0;
       }
-    } else { winN = 0; winSum = winSum2 = 0; }
+    }
     if (stopped && fabsf(rate) < 0.3f) return;  // don't let noise creep in while parked
     heading += rate * dt;
   }
 
  private:
   uint8_t addr = 0x68;
-  unsigned long lastUs = 0, winStart = 0;
-  float winSum = 0, winSum2 = 0;
+  unsigned long lastUs = 0, winStart = 0, stopUs = 0;
+  float winSum = 0, winSum2 = 0, winH = 0;
+  bool winLidar = false;
   int winN = 0;
 
   bool readRate(float &dps) {

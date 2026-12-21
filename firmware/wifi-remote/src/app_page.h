@@ -61,6 +61,8 @@ html,body{margin:0;height:100%;overflow:hidden;background:#07090d;color:#e8edf3;
  <label>雷达 0° 方向 <span id="mtv"></span></label><input id="mt" type="range" min="-180" max="180" step="1">
  <small>雷达 0° 相对车头顺时针转了多少度。调到车头前方的东西显示在车头前面为止。</small>
  <label>雷达离车中心往前 <span id="ofv"></span></label><input id="of" type="range" min="-10" max="10" step="0.5">
+ <button id="tst" style="margin-top:12px;width:100%;padding:12px;border-radius:12px;border:0;background:#2563eb;color:#fff;font-size:15px">自动测试（约 35 秒）</button>
+ <small>车会自己来回动，测两个轮子的力气。放在地上，四周空出 1 米。按任何方向键或「停」马上停。</small>
 </div>
 <script>
 const $=id=>document.getElementById(id);
@@ -96,6 +98,7 @@ function connect(){
     if(firstSt){$('sp').value=m.speed;$('tr').value=m.trim;setLbl();firstSt=false}
     if(m.gaveUp&&!wasGave)toast('偏差超过 25°，这一下先不修了；松开再按会重新锁定');
     if((m.lidar||m.gyro)&&m.tracking&&(m.cmd=='f'||m.cmd=='b'))errHist.push([performance.now(),m.err,m.hold]);}
+   if(m.t=='cal'&&tstT){toast('自动测试 '+(m.i+1)+' / '+m.n);if(m.i+1>=m.n)endTest('测试完成')}
    return}
   const b=new Uint8Array(e.data);if(b.length<10||b[0]!=76||b[1]!=68)return;
   const v=new DataView(e.data),n=v.getUint16(8,true),sp=v.getUint16(6,true);
@@ -107,6 +110,12 @@ function connect(){
 function send(m){if(wsOk)ws.send(m)}
 $('holdbox').onclick=()=>send('hold '+(st.hold?0:1));
 let toastT=0;function toast(t){const w=$('warn');w.textContent=t;w.style.display='block';toastT=performance.now()+4000}
+// ---------- self-test: the car runs only while this keeps sending ----------
+let tstT=null;
+function endTest(t){if(!tstT)return;clearInterval(tstT);tstT=null;toast(t)}
+$('tst').onclick=()=>{if(tstT){send('cmd s 0');endTest('测试已停');return}
+ if(!wsOk){toast('还没连上小车');return}
+ $('set').style.display='none';toast('自动测试开始，先静止 2 秒');send('selftest start');tstT=setInterval(()=>{if(!wsOk)return endTest('连接断了，测试已停');send('selftest')},150)};
 // ---------- driving ----------
 // Everything held at once (fingers on buttons, keys) is combined:
 // forward + left = forward-left (q), back + right = back-right (c), etc.
@@ -116,12 +125,12 @@ function combine(){let fw=0,tu=0,stop=false;
  for(const d of held.values()){if(d=='s')stop=true;else{fw+=VEC[d][0];tu+=VEC[d][1]}}
  if(stop||(!fw&&!tu))return null;fw=Math.sign(fw);tu=Math.sign(tu);
  return fw>0?(tu<0?'q':tu>0?'e':'f'):fw<0?(tu<0?'z':tu>0?'c':'b'):(tu<0?'l':'r')}
-function update(){const d=combine();
+function update(){const d=combine();if(tstT&&held.size){endTest('测试已停');send('cmd s 0')}
  document.querySelectorAll('#pad button').forEach(b=>b.classList.toggle('act',b.dataset.d==d||(!d&&[...held.values()].includes('s')&&b.dataset.d=='s')));
  if(d==cur)return;cur=d;clearInterval(rep);
  const go=()=>{wsOk?send('cmd '+cur+' '+$('sp').value):fetch('/cmd?d='+cur+'&s='+$('sp').value).catch(()=>{})};
  if(d){go();rep=setInterval(go,150)}else{wsOk?send('cmd s 0'):fetch('/cmd?d=s').catch(()=>{})}}
-function releaseAll(){held.clear();update()}
+function releaseAll(){held.clear();if(tstT){send('cmd s 0');endTest('测试已停')}update()}
 document.querySelectorAll('#pad button').forEach(b=>{
  b.addEventListener('pointerdown',e=>{e.preventDefault();b.setPointerCapture(e.pointerId);held.set('p'+e.pointerId,b.dataset.d);update()});
  ['pointerup','pointercancel'].forEach(ev=>b.addEventListener(ev,e=>{held.delete('p'+e.pointerId);update()}));});

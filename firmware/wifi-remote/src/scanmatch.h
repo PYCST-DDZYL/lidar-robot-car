@@ -29,6 +29,7 @@ class ScanMatcher {
   float rms = 0;           // m, residual of the last match
   int inliers = 0;         // matched point pairs
   bool ok = false;         // last match trusted
+  float posX = 0, posY = 0;  // m, LiDAR position since power-on (same frame as heading 0)
   float step = 0;          // m the LiDAR moved since the turn before (0 if not trusted)
   uint32_t epoch = 0;      // bumps when heading continuity was lost (re-lock targets)
   uint32_t keyframes = 0, fails = 0;
@@ -63,6 +64,8 @@ class ScanMatcher {
     relTh = th; relX = tx; relY = ty;
     step = sqrtf(velX * velX + velY * velY);
     heading = keyHeading + th * 57.29578f;
+    float kc = cosf(keyHeading * 0.0174533f), ks = sinf(keyHeading * 0.0174533f);
+    posX = keyX + kc * tx - ks * ty; posY = keyY + ks * tx + kc * ty;
     if (fabsf(th) > 0.26f || tx * tx + ty * ty > 0.25f * 0.25f) makeKeyframe();
     return true;
   }
@@ -75,7 +78,7 @@ class ScanMatcher {
   int curN = 0, keyN = 0, failRow = 0;
   int16_t head[G * G];  // first key point in each cell, -1 = empty
   int16_t next[MAX_N];
-  float keyHeading = 0, relTh = 0, relX = 0, relY = 0;
+  float keyX = 0, keyY = 0, keyHeading = 0, relTh = 0, relX = 0, relY = 0;
   float velTh = 0, velX = 0, velY = 0;  // change per turn, for the next first guess
   bool justKeyframed = false;
 
@@ -104,7 +107,7 @@ class ScanMatcher {
   void makeKeyframe() {
     memcpy(key, cur, curN * sizeof(Pt));
     keyN = curN;
-    keyHeading = heading;
+    keyHeading = heading; keyX = posX; keyY = posY;
     // carry the motion over in the new keyframe's frame (rotation only matters much)
     relTh = relX = relY = 0;
     justKeyframed = true;

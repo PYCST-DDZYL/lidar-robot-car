@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include "scanmatch.h"
 #include "hold.h"
+#include "selftest.h"
 
 struct Seg { double x1, y1, x2, y2; };
 static std::vector<Seg> room;
@@ -179,7 +180,7 @@ int main() {
   Result j = run(true, 0, "arc forward-left 0.8 s, then forward", {{'q', 0.8}, {'s', 0.3}, {'f', 2.5}});
   expect(fabs(j.headingErr) < 2.5, "new direction locked after an arc");
   Result k = run(true, 0, "arc back-right 0.8 s, then back", {{'c', 0.8}, {'b', 2.5}});
-  expect(fabs(k.headingErr) < 2.5, "arc straight into reverse locks too");
+  expect(k.late < 2.5, "arc straight into reverse locks too");  // vs where it locked: the turn coasts on ~4 deg first
 
   // robustness: motors much faster / slower than assumed, bigger mismatch, longer run
   VMAX = 0.9;  Result g = run(true, 0, "fast motors (0.9 m/s), 4 s", {{'f', 4}});
@@ -285,6 +286,34 @@ int main() {
     expect(fabs(r.moveDeg - cc.second) < 10 && r.moved > 0.15, "corner: car moved toward that corner");
   }
   GYRO = false;
+
+  // the self-test runs every step once, ends by itself, never restarts on a
+  // late keep-alive, and stops without keep-alives
+  {
+    SelfTest st; int l, r, reports = 0, last = -1; uint32_t t = 1000;
+    st.start(t);
+    for (; t < 60000 && st.running; t += 4) {
+      if (t % 152 == 0) st.keepAlive(t);
+      if (st.tick(t, 1.0f, 0, l, r)) { reports++; last = st.rep.i; }
+    }
+    printf("self-test: %d reports in %.1f s\n", reports, (t - 1000) / 1000.0);
+    expect(reports == SelfTest::STEPS && last == SelfTest::STEPS - 1, "self-test reports every step once");
+    st.keepAlive(t); st.tick(t, 0, 0, l, r);
+    expect(!st.running && l == 0 && r == 0, "a late keep-alive does not start it again");
+    st.start(t); uint32_t t1 = t; bool moved = false;
+    for (; t < t1 + 5000; t += 4) { if (t < t1 + 2500) st.keepAlive(t); st.tick(t, 0, 0, l, r); if (l) moved = true;
+      if (t > t1 + 3200) expect(l == 0 && r == 0, "no keep-alive: wheels off"); }
+    expect(moved && !st.running, "stops when the page goes quiet");
+  }
+  // both wheels always run on a straight move, even at the largest correction
+  {
+    DriveHold h; h.gyroGains(); h.setCommand('f', 0, true); h.onHeading(0, true, 0.02f);
+    for (int k = 2; k < 200; k++) h.onHeading(-60, true, k * 0.02f);
+    Wheels w = h.wheels(160, 0);
+    expect(w.left == 120 && w.right == 255, "largest correction: 120 / 255, no wheel stopped");
+    h.onHeading(0, true, 4.02f); h.onHeading(0, true, 4.04f); h.onHeading(0, true, 4.06f);
+    expect(fabsf(h.u) < 25, "no windup: the correction is gone soon after the error is");
+  }
 
   printf(fail ? "\n%d check(s) FAILED\n" : "\nall checks passed\n", fail);
   return fail != 0;
