@@ -41,9 +41,19 @@ class DriveHold {
   // it reacts hard and at once: the moment the nose starts to turn, the
   // faster wheel is slowed (gyroGains, called by main.cpp).
   // The gyro heading is never stale, so the move locks the moment it is
-  // pressed, before the caster can kick the nose.
-  void gyroGains() { kp = 4.0f; kd = 0.5f; ki = 2.0f; lockAtPress = true; }
+  // pressed (or, still turning from a spin, the moment that turn is stopped).
+  // Recorded on the real car (2026-12-20): giving up at 25 deg let it spin
+  // 100 deg; a ±70 correction with the slow wheel held at minPwm was not
+  // enough; backward swung ±15 deg. So with the gyro: never give up, the slow
+  // wheel may go down to a stop, more damping (kd).
+  void gyroGains() {
+    kp = 4.0f; kd = 0.8f; ki = 1.5f; lockAtPress = true;
+    giveUpDeg = 1e9f; maxCorr = 160; maxI = 90; maxLearned = 0.5f; slowToStop = true;
+  }
   bool lockAtPress = false;
+  bool slowToStop = false;  // the slower wheel may go under minPwm (down to 0) when needed
+  float stillRate = 15;     // deg/s: turning slower than this counts as not turning
+  float brakeGain = 1.0f;   // PWM per deg/s, stopping a leftover turn before locking
   float maxI = 60;        // integral part limit, PWM
   int maxCorr = 70;       // |u| limit, PWM
   float giveUpDeg = 25;   // past this the current move goes uncorrected (wrong sign / stuck)
@@ -89,8 +99,8 @@ class DriveHold {
       lastErr = 0; lastT = -1;
       seed(c == 'f' ? 0 : 1);  // known motor difference from the first moment
       if (lockAtPress && headingOk) {
-        target = lineHeading = lastHeading = heading; err = 0; lateral = 0;
-        tracking = true; lockT = -1;
+        pressT = -1; waitStill = true; cleanStart = fabsf(yawRate) < stillRate;
+        if (cleanStart) lock(heading);
       }
     }
     if (!straight && !corner) { tracking = false; u = 0; }
@@ -100,8 +110,21 @@ class DriveHold {
   // New heading estimate at time t (seconds). ok = match trusted. epoch =
   // ScanMatcher::epoch: when it changes the heading jumped, so re-lock.
   void onHeading(float heading, bool ok, float t, unsigned epoch = 0) {
-    if (ok) lastHeading = heading;
+    if (ok) {
+      if (rateT >= 0 && t > rateT) yawRate += 0.5f * ((heading - lastHeading) / (t - rateT) - yawRate);
+      rateT = t; lastHeading = heading;
+    }
     if (tracking && lockT < 0) lockT = t;
+    if (waitStill && !tracking && (cmd == 'f' || cmd == 'b') && ok) {
+      // still turning from a spin: stop that turn first, then lock
+      if (pressT < 0) pressT = t;
+      if (fabsf(yawRate) < stillRate || t - pressT > 0.6f) { lock(heading); lockT = t; }
+      else {
+        float v = brakeGain * yawRate;  // turning left (+): u > 0 turns it right
+        u = v > maxCorr ? maxCorr : (v < -maxCorr ? -maxCorr : v);
+        return;
+      }
+    }
     if (epoch != lastEpoch) { lastEpoch = epoch; tracking = false; settle = 1; diag = false; }
     if (diag) {
       if (!ok) { lostHeading(); return; }
@@ -150,6 +173,11 @@ class DriveHold {
     if (lateral < -0.3f) lateral = -0.3f;
   }
 
+  void lock(float heading) {
+    target = lineHeading = heading; err = 0; lateral = 0; lastErr = 0; lastT = -1;
+    tracking = true; lockT = -1; waitStill = false;
+  }
+
   // 0 = forward, 1 = backward, for a straight move or a corner's drive phase
   static int dirOf(char c) { return (c == 'f' || c == 'q' || c == 'e') ? 0 : 1; }
 
@@ -166,8 +194,9 @@ class DriveHold {
   void learn() {
     bool straight = cmd == 'f' || cmd == 'b' || (diag && diagGo);
     if (!straight || !tracking || !holdOn || gaveUp || lastT - lockT < 1.0f) return;
+    if (lockAtPress && !cleanStart && !diag) return;  // started mid-turn: not a fair sample
     int d = dirOf(cmd);
-    float v = learned[d] + 0.6f * (integ / spd - learned[d]);
+    float v = learned[d] + 0.3f * (integ / spd - learned[d]);
     if (v > maxLearned) v = maxLearned;
     if (v < -maxLearned) v = -maxLearned;
     if (fabsf(v - learned[d]) > 0.005f) { learned[d] = v; learnedChanged = true; }
@@ -195,9 +224,15 @@ class DriveHold {
         // keep both inside [minPwm, maxPwm], keeping their difference
         float lo = l < r ? l : r, hi = l > r ? l : r;
         if (lo < minPwm) { l += minPwm - lo; r += minPwm - lo; }
-        if (hi > maxPwm) { float d = (l > r ? l : r) - maxPwm; l -= d; r -= d; }
-        if (l < minPwm) l = minPwm;
-        if (r < minPwm) r = minPwm;
+        hi = l > r ? l : r;  // after the shift up: it can now be over maxPwm
+        if (hi > maxPwm) { l -= hi - maxPwm; r -= hi - maxPwm; }
+        if (l > maxPwm) l = maxPwm;
+        if (r > maxPwm) r = maxPwm;
+        // with slowToStop the slower wheel keeps what is left of the
+        // difference, down to a stop (the car pivots back); else minPwm
+        // (main.cpp lifts anything nonzero to minPwm: so stop it or minPwm)
+        if (l < minPwm) l = (slowToStop && l < minPwm / 2) ? 0 : minPwm;
+        if (r < minPwm) r = (slowToStop && r < minPwm / 2) ? 0 : minPwm;
         int sign = m == 'f' ? 1 : -1;
         // backward: same left-right difference turns the car the same way
         if (sign < 0) { float tmp = l; l = r; r = tmp; }
@@ -223,6 +258,8 @@ class DriveHold {
 
  private:
   float lastErr = 0, lastT = -1, integ = 0, lockT = 0, lastHeading = 0;
+  float yawRate = 0, rateT = -1, pressT = -1;  // deg/s, from successive headings
+  bool waitStill = false, cleanStart = true;
   int spd = 150;
   int settle = 0;  // fresh headings to wait for before locking
   unsigned lastEpoch = 0;

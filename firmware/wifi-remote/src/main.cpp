@@ -288,6 +288,14 @@ void setup() {
     prefs.putInt("trim", trim);
     prefs.putUChar("wheelmap", 3);
   }
+  if (prefs.getUChar("wheelmap", 0) < 4) {
+    // Recorded 2026-12-20: trim 11 slowed the right wheel, which is the weak
+    // one going forward, and the learned difference had piled up on top of
+    // it. Keep-straight learns the motors itself now: start both from 0.
+    trim = 0; prefs.putInt("trim", 0);
+    prefs.putFloat("learnF", 0); prefs.putFloat("learnB", 0);
+    prefs.putUChar("wheelmap", 4);
+  }
   Serial.printf("trim %d (from flash)\n", trim);
   // motor difference keep-straight learned on earlier drives
   hold.learned[0] = constrain(prefs.getFloat("learnF", 0), -hold.maxLearned, hold.maxLearned);
