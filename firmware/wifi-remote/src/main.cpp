@@ -123,10 +123,10 @@ void sendStatus() {
   char j[400];
   bool lidarOn = millis() - lastScanMs < 1000;
   snprintf(j, sizeof j,
-           "{\"t\":\"st\",\"hold\":%d,\"gaveUp\":%d,\"cmd\":\"%c\",\"tracking\":%d,\"err\":%.2f,"
+           "{\"t\":\"st\",\"hold\":%d,\"gaveUp\":%d,\"cmd\":\"%c\",\"tracking\":%d,\"err\":%.2f,\"lat\":%.3f,"
            "\"heading\":%.2f,\"u\":%.1f,\"ok\":%d,\"lidar\":%d,\"rms\":%.3f,\"ms\":%.1f,"
            "\"speed\":%d,\"trim\":%d,\"lf\":%.3f,\"lb\":%.3f,\"pin\":%d,\"gyro\":%d,\"lidarHeading\":%.2f,\"rst\":\"%s\",\"bo\":%u,\"up\":%lu}",
-           hold.holdOn, hold.gaveUp, hold.cmd, hold.tracking, hold.err, headingNow(), hold.u, sm.ok, lidarOn,
+           hold.holdOn, hold.gaveUp, hold.cmd, hold.tracking, hold.err, hold.lateral, headingNow(), hold.u, sm.ok, lidarOn,
            sm.rms, sm.matchMs, speed, trim, hold.learned[0], hold.learned[1], lidarRx, gyro.present, sm.heading, resetName, brownouts, millis() / 1000);
   ws.broadcastTXT(j);
 }
@@ -171,8 +171,9 @@ void onTurn() {
   sm.matchMs = (micros() - t0) / 1000.0f;
   if (!gyro.present) {  // with a gyro, the gyro steers (see loop)
     hold.onHeading(sm.heading, sm.ok, millis() / 1000.0f, sm.epoch);
-    if (hold.cmd != 's') applyDrive();
   }
+  hold.onTravel(sm.step);  // how far it moved: keeps it on its line, not just parallel
+  if (!gyro.present && hold.cmd != 's') applyDrive();
   if (ws.connectedClients() > 0) sendStatus();
 }
 

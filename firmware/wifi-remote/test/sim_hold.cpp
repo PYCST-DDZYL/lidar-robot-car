@@ -52,7 +52,7 @@ static int scan(const Car &c, double mountDeg, uint16_t *ang, uint16_t *dist) {
 }
 
 // Wheel speed m/s from PWM: dead below 100, linear to vmax at 255.
-static double VMAX = 0.5, LEFT_GAIN = 0.90, TAU = 0.1;
+static double VMAX = 0.5, LEFT_GAIN = 0.90, TAU = 0.1, KICK = 0;
 static double wheel(int pwm, double gain) {
   int a = abs(pwm);
   if (a < 100) return 0;
@@ -89,13 +89,14 @@ static Result run(bool hold, double mountDeg, const char *label, std::vector<std
     if (GYRO) h.setCommand(cmd.first, gyroHeading(), true);
     else h.setCommand(cmd.first, sm.heading, sm.ok);
     if (cmd.first == 'f' || cmd.first == 'b') { truthAtLock = c.psi; x0 = c.x; peak = 0; }
-    double end = t + cmd.second;
+    double end = t + cmd.second, moveStart = t;
     while (t < end) {
       if (GYRO && t >= nextGyro) { h.onHeading(gyroHeading(), true, t, 0); nextGyro += 0.02; }
-      if (!GYRO && t >= nextScan) {
+      if (t >= nextScan) {
         int n = scan(c, mountDeg, ang, dist);
         sm.update(ang, dist, n);
-        h.onHeading(sm.heading, sm.ok, t, sm.epoch);
+        if (!GYRO) h.onHeading(sm.heading, sm.ok, t, sm.epoch);
+        h.onTravel(sm.step);
         nextScan += 0.1;
         if (verbose) printf("  t=%.1f est %.2f true %.2f err %.2f u %.1f ok %d\n", t, sm.heading,
                             c.psi * 180 / M_PI + est0, h.err, h.u, sm.ok);
@@ -104,6 +105,8 @@ static Result run(bool hold, double mountDeg, const char *label, std::vector<std
       // left motor weaker; wheels follow the PWM with a lag (TT gear motors ~0.1 s)
       vl += (wheel(w.left, LEFT_GAIN) - vl) * 0.01 / TAU; vr += (wheel(w.right, 1.0) - vr) * 0.01 / TAU;
       double v = (vl + vr) / 2, om = (vr - vl) / L;
+      // a bump / the caster catching: a yaw kick 1.0-1.3 s into a move
+      if (t - moveStart > 1.0 && t - moveStart < 1.3 && (cmd.first == 'f' || cmd.first == 'b')) om += KICK;
       c.x += v * cos(c.psi) * 0.01; c.y += v * sin(c.psi) * 0.01; c.psi += om * 0.01;
       t += 0.01;
       if (cmd.first == 'f' || cmd.first == 'b') peak = fmax(peak, fabs(c.psi - truthAtLock) * 180 / M_PI);
@@ -201,6 +204,15 @@ int main() {
     expect(shared.learned[0] > 0.02, "learned forward difference has the right sign (weak left -> left faster)");
     keep = nullptr; LEFT_GAIN = 0.90;
   }
+  // a kick while moving (bump, caster catching, ~25 deg/s for 0.3 s): back on
+  // the line it started on within 1 cm, forward and backward
+  KICK = 1.5;
+  for (char d : {'f', 'b'}) {
+    Result k = run(true, 0, d == 'f' ? "GYRO kick while driving, fwd 4 s" : "GYRO kick while driving, back 4 s", {{d, 4}});
+    printf("    sideways at the end %+.3f m\n", k.lateral);
+    expect(fabs(k.lateral) < 0.01 && fabs(k.headingErr) < 2, "back on its line after a kick");
+  }
+  KICK = 0;
   // sluggish motors (twice the lag) must not make the strong gains swing
   TAU = 0.25; LEFT_GAIN = 0.75;
   Result gl = run(true, 0, "GYRO sluggish motors, 25% weak, 4 s", {{'f', 4}});

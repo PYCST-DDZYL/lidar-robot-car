@@ -222,7 +222,8 @@ function frame(now){
  const dn=$('devnum');
  if(active||errHist.length&&now-errHist[errHist.length-1][0]<3000){const e=active?st.err:errHist[errHist.length-1][1],ae=Math.abs(e);
   dn.textContent=(e>0?'+':e<0?'−':'')+ae.toFixed(1)+'°';dn.style.color=ae<2?'#4ade80':ae<5?'#facc15':'#f87171';
-  $('devsub').textContent=ae<.3?'正':e>0?'车头偏左':'车头偏右'}
+  const la=active?st.lat||0:0,lc=Math.round(Math.abs(la)*100);
+  $('devsub').textContent=(ae<.3?'正':e>0?'车头偏左':'车头偏右')+(lc>=1?' · 车身'+(la>0?'偏左 ':'偏右 ')+lc+' cm':'')}
  else{dn.textContent='--';dn.style.color='#9ca3af';$('devsub').textContent=(st.lidar||st.gyro)?'按前进/后退开始':'没有雷达数据'}
  if(st.rst=='brownout'&&st.up<120&&wsOk&&now>toastT){const w=$('warn');w.textContent='小车刚才因为电压不够重启了（共 '+st.bo+' 次）：电池快没电或 5V 供电不够';w.style.display='block'}
  else if(st.hold&&!st.lidar&&!st.gyro&&wsOk&&now>toastT){const w=$('warn');w.textContent='没有雷达数据，保持直行现在不起作用';w.style.display='block'}

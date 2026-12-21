@@ -12,6 +12,11 @@
 // of the speed), so the next move starts with it instead of drifting while it
 // is learned again; main.cpp keeps it in flash.
 //
+// Sideways: onTravel() gets how far the car moved (LiDAR) and adds up how far
+// it went off the line it started on, from the heading error (shown on the
+// page). No extra steering: the integral part already brings the car back
+// onto its line after a kick (sim: under 1 cm), aiming at it did not help.
+//
 // Corners q/e/z/c (forward-left/-right, back-left/-right) go that way: with a
 // heading, the car spins 45 deg on the spot (q, c: left; e, z: right; backing
 // toward the rear-left means pointing the nose front-right) and then drives
@@ -35,7 +40,10 @@ class DriveHold {
   // With the MPU6050 the heading comes 50x a second and its rate is clean, so
   // it reacts hard and at once: the moment the nose starts to turn, the
   // faster wheel is slowed (gyroGains, called by main.cpp).
-  void gyroGains() { kp = 4.0f; kd = 0.5f; ki = 2.0f; }
+  // The gyro heading is never stale, so the move locks the moment it is
+  // pressed, before the caster can kick the nose.
+  void gyroGains() { kp = 4.0f; kd = 0.5f; ki = 2.0f; lockAtPress = true; }
+  bool lockAtPress = false;
   float maxI = 60;        // integral part limit, PWM
   int maxCorr = 70;       // |u| limit, PWM
   float giveUpDeg = 25;   // past this the current move goes uncorrected (wrong sign / stuck)
@@ -48,6 +56,8 @@ class DriveHold {
   bool learnedChanged = false;  // main.cpp saves it and clears this
   char cmd = 's';          // f b l r s, arcs q e z c
   float target = 0;        // locked heading, deg
+  float lineHeading = 0;   // heading when the move locked, deg
+  float lateral = 0;       // m, + = car is left of the line it started on
   float err = 0;           // heading - target, deg (+ = drifted left)
   bool tracking = false;   // a straight move with a valid target
   float u = 0;             // current correction, PWM
@@ -78,6 +88,10 @@ class DriveHold {
       tracking = false; settle = 2; gaveUp = false;
       lastErr = 0; lastT = -1;
       seed(c == 'f' ? 0 : 1);  // known motor difference from the first moment
+      if (lockAtPress && headingOk) {
+        target = lineHeading = lastHeading = heading; err = 0; lateral = 0;
+        tracking = true; lockT = -1;
+      }
     }
     if (!straight && !corner) { tracking = false; u = 0; }
     cmd = c;
@@ -86,6 +100,8 @@ class DriveHold {
   // New heading estimate at time t (seconds). ok = match trusted. epoch =
   // ScanMatcher::epoch: when it changes the heading jumped, so re-lock.
   void onHeading(float heading, bool ok, float t, unsigned epoch = 0) {
+    if (ok) lastHeading = heading;
+    if (tracking && lockT < 0) lockT = t;
     if (epoch != lastEpoch) { lastEpoch = epoch; tracking = false; settle = 1; diag = false; }
     if (diag) {
       if (!ok) { lostHeading(); return; }
@@ -93,6 +109,7 @@ class DriveHold {
       if (!diagGo) {
         if (fabsf(err) > diagTol) return;  // still spinning
         diagGo = true; tracking = true; lastT = -1; lastErr = err; lockT = t;
+        lineHeading = target; lateral = 0;
         seed(dirOf(cmd));
       }
       steer(t);
@@ -103,6 +120,7 @@ class DriveHold {
     if (!tracking) {
       if (settle > 0 && --settle > 0) return;
       target = heading; tracking = true; lastT = -1; lastErr = 0; lockT = t;
+      lineHeading = heading; lateral = 0;
     }
     err = wrap(heading - target);
     steer(t);
@@ -120,6 +138,16 @@ class DriveHold {
     if (integ < -maxI) integ = -maxI;
     float v = kp * err + kd * rate + integ;
     u = v > maxCorr ? maxCorr : (v < -maxCorr ? -maxCorr : v);
+  }
+
+  // The car moved ds metres (LiDAR, since the last call): add the sideways part.
+  void onTravel(float ds) {
+    bool straight = cmd == 'f' || cmd == 'b' || (diag && diagGo);
+    if (!straight || !tracking || ds <= 0 || ds > 0.2f) return;
+    float sgn = dirOf(cmd) == 0 ? 1 : -1;  // backing up with the nose left moves the car right
+    lateral += sgn * ds * sinf(wrap(lastHeading - lineHeading) * 0.0174533f);
+    if (lateral > 0.3f) lateral = 0.3f;
+    if (lateral < -0.3f) lateral = -0.3f;
   }
 
   // 0 = forward, 1 = backward, for a straight move or a corner's drive phase
@@ -194,7 +222,7 @@ class DriveHold {
   }
 
  private:
-  float lastErr = 0, lastT = -1, integ = 0, lockT = 0;
+  float lastErr = 0, lastT = -1, integ = 0, lockT = 0, lastHeading = 0;
   int spd = 150;
   int settle = 0;  // fresh headings to wait for before locking
   unsigned lastEpoch = 0;
