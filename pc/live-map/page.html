@@ -28,6 +28,13 @@ button{font:inherit;color:inherit;cursor:pointer}
 @media(max-height:470px){#pad{grid-template-columns:repeat(3,54px);grid-auto-rows:44px}#tools{flex-direction:row}#tools button{height:44px}#top{max-width:46%}}
 #ask label{display:flex;gap:10px;align-items:flex-start;margin:10px 0;padding:10px 12px;border-radius:12px;background:#3b1212;border:1px solid #f87171}#ask input{width:22px;height:22px;flex:none;margin:1px 0 0;accent-color:#ef4444}#ask button:disabled{background:#334155!important;color:#8a97a8}
 #tools button{height:47px}
+.film #tools,.film #pad,.film #sp,.film #key,.film #top{display:none}
+#film,#cnt{display:none}.film #film{display:block}
+#fh{position:fixed;left:0;right:0;top:max(20px,env(safe-area-inset-top));text-align:center;pointer-events:none;text-shadow:0 2px 12px #000}
+#fc{font-size:62px;font-weight:700;line-height:1.05;font-variant-numeric:tabular-nums;letter-spacing:1px}#fs{font-size:20px;color:#cbd5e1;font-variant-numeric:tabular-nums}#fm{font-size:16px;color:#6ee7b7;margin-top:2px}
+#fx{position:fixed;left:50%;transform:translateX(-50%);bottom:max(22px,env(safe-area-inset-bottom));width:min(320px,80%);height:78px;border-radius:22px;border:2px solid #fca5a5;background:#b91c1c;font-size:28px;font-weight:700}
+#fx.end{background:#1e3a8a;border-color:#60a5fa;font-size:20px;height:58px}
+#cnt{position:fixed;inset:0;z-index:9;align-items:center;justify-content:center;font-size:190px;font-weight:800;background:rgba(10,14,21,.82)}
 </style></head><body>
 <canvas id="cv"></canvas>
 <div id="top" class="box"><div><span id="link"></span><b id="ttl">连接中…</b></div><div id="sub"></div>
@@ -35,6 +42,8 @@ button{font:inherit;color:inherit;cursor:pointer}
 <div id="tools"><button id="auto" class="box">自动<br>跑</button><button id="fol" class="box">跟着<br>车</button><button id="fit" class="box on">看<br>全部</button><button id="stl" class="box">楼梯<br>线</button><button id="sav" class="box">保存<br>图片</button><button id="clr" class="box">重新<br>画</button><button id="hlp" class="box">怎么<br>画的</button></div>
 <div id="sp" class="box">速度 <b id="spv"></b><input id="spd" type="range" min="120" max="255"><small>低于 180 易走歪</small></div>
 <div id="pad"><button class="c" data-d="q">左前</button><button data-d="f">前</button><button class="c" data-d="e">右前</button><button data-d="l">左</button><button class="s" data-d="s">停</button><button data-d="r">右</button><button class="c" data-d="z">左后</button><button data-d="b">后</button><button class="c" data-d="c">右后</button></div>
+<div id="film"><div id="fh"><div id="fc">0:00</div><div id="fs"></div><div id="fm"></div></div><button id="fx">停</button></div>
+<div id="cnt"></div>
 <div id="toast"></div>
 <div id="ask" class="box"><h2>让车自己把这一层跑一遍</h2>
 <p>它会自己找没扫过的地方，绕开家具，跑完回到现在这个位置。大约几分钟。</p>
@@ -42,7 +51,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 <p><b>要停：</b>按「停」或任何方向键，马上归你开。手机锁屏或关掉网页，车也会停。</p>
 <label><input type="checkbox" id="c1"><span><b>楼梯口已经用东西挡住了</b><br>用箱子、行李箱这类比雷达高、推不动的东西，把整个口挡严。</span></label>
 <label><input type="checkbox" id="c2"><span id="c2t"></span></label>
-<button id="go" style="background:#059669" disabled>开始跑</button><button id="no" style="background:#334155">先不跑</button></div>
+<button id="gz" style="background:#059669" disabled>从零扫描（拍视频用）</button><button id="go" style="background:#1d4ed8" disabled>接着现在的图跑</button><button id="no" style="background:#334155">先不跑</button></div>
 <div id="lin" class="box"><h2>楼梯线</h2>
 <p>雷达看不到往下的楼梯。画了红线的地方，自动跑会离远一点，在这个网页上手动开过去也会拦住。</p>
 <p><b>线只是第二道保险，</b>楼梯口还是要用箱子挡住。</p>
@@ -66,10 +75,10 @@ async function poll(){
   trail.splice(j.since);trail.push(...j.trail);
   const p=S;S=j;
   if(p&&j.restarts>p.restarts)toast('电压太低，车自己重启了：该换电池了');
-  if(j.pull&&!(p&&p.pull))toast('车一直往'+(j.pull<0?'右':'左')+'拽，给满力也拉不直：看看万向轮');
+  if(j.pull&&!(p&&p.pull)&&!film)toast('车一直往'+(j.pull<0?'右':'左')+'拽，给满力也拉不直：看看万向轮');
   const v=j.id+'.'+j.map;
   if(v!=mapV&&!loading){loading=true;loadMap(v)}
-  if(p&&p.auto.on&&!j.auto.on)toast(j.auto.msg,1);
+  if(p&&p.auto.on&&!j.auto.on&&!film)toast(j.auto.msg,1);
   $('auto').classList.toggle('on',j.auto.on);const at=j.auto.on?'停':'自动<br>跑';if($('auto').innerHTML!=at)$('auto').innerHTML=at;
   car(j.host);
  }catch(e){fails++}
@@ -91,7 +100,7 @@ function combine(){let a=0,b=0;for(const d of held.values()){if(d=='s')return nu
 function send(m){if(ws&&ws.readyState==1)ws.send(m)}
 function drive(){const d=combine();document.querySelectorAll('#pad button').forEach(b=>b.classList.toggle('act',b.dataset.d==d));
  if(d==cur)return;if(d)autoOff();cur=d;clearInterval(rep);
- if(d){if(!wsOk)toast('还没连上小车，按键没有用');const go=()=>{const w='fqe'.includes(cur)?'f':'bzc'.includes(cur)?'b':'-';if(S&&S.edge.includes(w)){send('cmd s 0');toast('前面是楼梯，不能再往前');return}if(S&&!S.placed&&S.lines.length&&w!='-'&&!go.said){go.said=1;toast('还没认出位置，楼梯保护没开，慢一点')}send('cmd '+cur+' '+$('spd').value)};go();rep=setInterval(go,150)}else send('cmd s 0')}
+ if(d){if(!wsOk)toast('还没连上小车，按键没有用');const go=()=>{const w='fqe'.includes(cur)?'f':'bzc'.includes(cur)?'b':'-';if(S&&S.edge.includes(w)){send('cmd s 0');toast('前面是楼梯，不能再往前');return}if(S&&!S.placed&&S.stairs&&w!='-'&&!go.said){go.said=1;toast('还没认出位置，楼梯保护没开，慢一点')}send('cmd '+cur+' '+$('spd').value)};go();rep=setInterval(go,150)}else send('cmd s 0')}
 function halt(){autoOff();held.clear();drive();send('cmd s 0')}
 const post=u=>fetch(u,{method:'POST',headers:{'X-Live-Map':'1'}}).catch(()=>{});
 function autoOff(){if(S&&S.auto.on){S.auto.on=false;post('/auto?on=0')}}
@@ -105,8 +114,14 @@ addEventListener('keyup',e=>{if(KEYS[e.code]){held.delete(e.code);drive()}});
 const letGo=()=>{if(held.size)halt()};addEventListener('blur',letGo);document.addEventListener('visibilitychange',()=>{if(document.hidden)letGo()});
 $('spd').value=LS.mapSpeed||200;$('spv').textContent=$('spd').value;$('spd').oninput=e=>{$('spv').textContent=e.target.value;LS.mapSpeed=e.target.value};
 // ---------- buttons ----------
-$('auto').onclick=()=>{if(S&&S.auto.on)return halt();if(!S||S.link!='已连上'||!S.lidar)return toast('先打开车的电池，等左上角显示「正在画」');const n=S.lines.length;if(!S.placed)return toast('还在认位置，车放平别动');if(n&&!S.home)return toast('先在「楼梯线」里把这张图存成家里的地图');$('c2t').innerHTML=n?'<b>图上的红线就是楼梯，</b>位置对，而且所有往下的楼梯都画了线。车在图上的位置也对。':'<b>这一层没有往下的楼梯。</b>有的话先点「楼梯线」画上。';$('c1').checked=$('c2').checked=false;chk();$('ask').style.display='block'};
-const chk=()=>$('go').disabled=!($('c1').checked&&$('c2').checked);$('c1').onchange=$('c2').onchange=chk;
+$('auto').onclick=()=>{if(S&&S.auto.on)return halt();if(!S||S.link!='已连上'||!S.lidar)return toast('先打开车的电池，等左上角显示「正在画」');const n=S.stairs;$('gz').style.display=S.home?'':'none';if(!S.placed)return toast('还在认位置，车放平别动');if(n&&!S.home)return toast('先在「楼梯线」里把这张图存成家里的地图');$('c2t').innerHTML=n?'<b>图上的红线就是楼梯，</b>位置对，而且所有往下的楼梯都画了线。车在图上的位置也对。':'<b>这一层没有往下的楼梯。</b>有的话先点「楼梯线」画上。';$('c1').checked=$('c2').checked=false;chk();$('ask').style.display='block'};
+const chk=()=>$('go').disabled=$('gz').disabled=!($('c1').checked&&$('c2').checked);$('c1').onchange=$('c2').onchange=chk;
+// from nothing: counts down on screen (easy to line up videos with), then the big plain picture for filming
+let film=false;const setFilm=v=>{film=v;document.body.classList.toggle('film',v)};
+$('gz').onclick=async()=>{$('ask').style.display='none';const c=$('cnt');c.style.display='flex';let go=true;c.onclick=()=>{go=false};
+ for(const k of [3,2,1]){c.textContent=k;for(let i=0;i<20&&go;i++)await new Promise(r=>setTimeout(r,50))}
+ c.style.display='none';if(!go)return toast('取消了',1);view(false,true);setFilm(true);await post('/auto?on=1&stairs=blocked&fresh=1&speed='+$('spd').value)};
+$('fx').onclick=()=>{if(S&&S.auto.on)halt();else setFilm(false)};
 $('no').onclick=()=>$('ask').style.display='none';
 $('go').onclick=()=>{$('ask').style.display='none';post('/auto?on=1&stairs=blocked&speed='+$('spd').value)};
 function view(f,a){follow=f;auto=a;$('fol').classList.toggle('on',f);$('fit').classList.toggle('on',a)}
@@ -152,7 +167,7 @@ function paint(q,P,k,live){
 function frame(){
  const R=devicePixelRatio||1,W=innerWidth,H=innerHeight;if(cv.width!=W*R||cv.height!=H*R){cv.width=W*R;cv.height=H*R}
  if(S){
-  if(auto&&box){const w=box[2]-box[0],h=box[3]-box[1],s=Math.min((W-24)/w,(H-(H>W?330:40))/h);const e=snap?1:.15;snap=false;sc+=(s-sc)*e;cx+=((box[0]+box[2])/2-cx)*e;cy+=((box[1]+box[3])/2-(H>W?70/sc:0)-cy)*e}
+  if(auto&&box){const w=box[2]-box[0],h=box[3]-box[1],s=Math.min((W-24)/w,(H-(film?290:H>W?330:40))/h,110);const e=snap?1:.15;snap=false;sc+=(s-sc)*e;cx+=((box[0]+box[2])/2-cx)*e;cy+=((box[1]+box[3])/2-(film?-18/sc:H>W?70/sc:0)-cy)*e}
   else if(follow){cx+=(S.pose[0]-cx)*.15;cy+=(S.pose[1]-(H>W?60/sc:0)-cy)*.15}}
  g.setTransform(R,0,0,R,0,0);g.fillStyle='#0a0e15';g.fillRect(0,0,W,H);
  const P=(x,y)=>[W/2+(x-cx)*sc,H/2-(y-cy)*sc];
@@ -166,6 +181,8 @@ function frame(){
   if(S.auto.on&&ok&&S.lidar)t='自动跑：'+S.auto.msg;
   s='走了 '+S.meters+' 米 · 扫到 '+S.area+' ㎡'+(S.tracking&&'fb'.includes(S.cmd)?' · 车头偏 '+Math.abs(S.err).toFixed(1)+'°':'')}
  if($('ttl').textContent!=t)$('ttl').textContent=t;$('link').style.background=c;if($('sub').textContent!=s)$('sub').textContent=s;
+ if(film&&S){const q=Math.floor(S.clock),e=Math.floor(q/60)+':'+String(q%60).padStart(2,'0');if($('fc').textContent!=e)$('fc').textContent=e;const f='扫到 '+S.area.toFixed(1)+' ㎡ · 走了 '+S.meters.toFixed(1)+' 米';if($('fs').textContent!=f)$('fs').textContent=f;
+  const m=fails>2?'连不上电脑':S.auto.msg;if($('fm').textContent!=m)$('fm').textContent=m;const b=S.auto.on?'停':'退出拍摄画面';if($('fx').textContent!=b){$('fx').textContent=b;$('fx').className=S.auto.on?'':'end'}}
  requestAnimationFrame(frame)}
 poll();requestAnimationFrame(frame);
 </script></body></html>

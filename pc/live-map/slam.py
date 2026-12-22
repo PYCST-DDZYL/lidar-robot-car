@@ -47,6 +47,7 @@ class Slam:
         self.turns = 0
         self.score = 1.0          # share of the scan that lies on known walls
         self.lost = 0             # turns in a row that did not fit
+        self.eager = False        # draw every turn even when standing
         self.full = 0.0           # points in a normal turn
         self.version = 0          # goes up when the map picture changes
 
@@ -252,7 +253,7 @@ class Slam:
         self.pose = pose
         moved = np.hypot(*(pose[:2] - self.key[:2])) > 0.05 or abs(wrap(pose[2] - self.key[2])) > 0.05
         # fast spins smear, so they are only used to follow the car
-        if abs(rate) < 1.2 and (moved or t - self.key_t > 1.0 or self.turns < 15):
+        if abs(rate) < 1.2 and (moved or t - self.key_t > (0.08 if self.eager else 1.0) or self.turns < 15):
             self._draw(p, d)
         return True
 

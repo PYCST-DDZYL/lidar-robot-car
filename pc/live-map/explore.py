@@ -22,6 +22,7 @@ from slam import CELL, SIZE, wrap
 G = 2 * CELL                 # m per planning square
 N = SIZE // 2                # squares per side
 KEEP = 3                     # squares: the middle of the car stays this far from a wall (0.24 m, no squeezing between chair legs)
+TIGHT = 2                    # squares: only when nothing else is left, through a narrow place (0.16 m)
 SOFT = 6                     # squares: closer than this costs extra
 NEAR = 1.3                   # m: floor closer than this to the path counts as visited
 KEEP_LINE = 6                # squares from a stairs line (0.48 m)
@@ -88,6 +89,7 @@ class Explorer:
         self.slam, self.front, self.lines = slam, front, lines
         self.on = False
         self.msg = ""
+        self.sure = True      # set by live_map: the place on the saved map is certain (stairs)
         self.clear()
 
     def clear(self):
@@ -111,6 +113,10 @@ class Explorer:
         self.fails = 0
         self.first = None
         self.home_run = False
+        self.keep = KEEP
+        self.waits = 0            # times it waited to see whether a way becomes free
+        self.wait_until = -9.0
+        self.slam.eager = False
         self.stuck = []           # when it got stuck
         self.done[:] = False
         if self.home is None:
@@ -174,11 +180,11 @@ class Explorer:
         H, W = wall.shape
         core, nogo = self._line_squares(H, W)
         wall |= core
-        near = grow(wall, KEEP - 1)
+        near = grow(wall, self.keep - 1)
         ok = free & ~near & ~nogo
         cost = np.ones((H, W), np.float32)
         ring = near
-        for k in range(KEEP, SOFT):
+        for k in range(self.keep, SOFT):
             ring2 = grow(ring, 1)
             cost[ring2 & ~ring] += (SOFT - k) * 0.9
             ring = ring2
@@ -202,6 +208,7 @@ class Explorer:
         edge[1:-1, 1:-1] = free[1:-1, 1:-1] & (unknown[:-2, 1:-1] | unknown[2:, 1:-1] | unknown[1:-1, :-2] | unknown[1:-1, 2:])
         edge &= ~self.done[sub] & ~grow(wall, 1) & ~nogo
         best = None
+        behind = 0          # size of the largest unseen place it cannot get to
         for kind, m, least in (("new", edge, 4), ("near", reach & ~self.visited[sub] & ~self.done[sub], 14)):
             if self.home_run or (best and kind == "near"):
                 break
@@ -213,6 +220,7 @@ class Explorer:
                     at[rr, cc] = True
                     at = grow(at, 6) & reach
                     if not at.any():
+                        behind = max(behind, len(rr))
                         continue
                     qr, qc = np.where(at)
                 else:
@@ -222,6 +230,18 @@ class Explorer:
                 value = d[i] * G - min(len(rr) * G, 2.5) * 0.6
                 if best is None or value < best[0]:
                     best = (value, int(qr[i]), int(qc[i]), kind, rr, cc)
+        if (best is None or best[3] == "near") and behind >= 6 and not self.home_run:
+            # something is in the way: people move on, so look again; then try narrower
+            if self.waits < 2:
+                self.waits += 1
+                self.wait_until = t + 2.5
+                self.slam.eager = True       # draw every turn, so that whoever left disappears
+                self.msg = "等一下，看看路空出来没有"
+                self.path, self.goal = [], None
+                return True
+            if self.keep > TIGHT and behind >= 14:     # over a metre of unseen edge: worth squeezing for
+                self.keep = TIGHT
+                return self.plan(t)
         if best is None:
             if self.home_run or self.home is None:
                 hr, hc = self.cell(*self.home)
@@ -325,7 +345,7 @@ class Explorer:
         stand = f"nav {heading:.1f} 0 {self.speed}"
         if self.lines and self.to_line(x, y) < STOP_LINE:
             return [self.stop("离楼梯太近，已停。请用手把车挪开")]
-        if not ok or s.lost or (self.lines and s.score < 0.5):   # not sure where it is: do not move
+        if not ok or s.lost or (self.lines and not self.sure):   # not sure where it is: do not move
             if self.lost_t < 0:
                 self.lost_t = t
             if t - self.lost_t > 12:
@@ -362,6 +382,13 @@ class Explorer:
             self.msg = "前面过不去，换条路"
             return [f"nav {heading:.1f} -1 {self.speed}"] if may_back else [stand]
 
+        if t < self.wait_until:
+            self.track = []
+            return [stand]
+        if self.slam.eager:
+            self.slam.eager = False
+            self.plan_t = -9.0
+
         # arrived?
         if self.goal is not None:
             gx, gy = self.xy(*self.goal[:2])
@@ -370,13 +397,16 @@ class Explorer:
                     return [self.stop("整层跑完了")]
                 self.give_up_goal()         # seen from here; what is still open there cannot be solved
                 self.plan_t = -9.0
-            elif t - self.goal_t > 60:
+                self.keep, self.waits = KEEP, min(self.waits, 1)
+            elif t - self.goal_t > 60:   # one goal must not take for ever
                 self.give_up_goal()
                 self.plan_t = -9.0
         if t - self.plan_t > 2.0 or not self.path:
             self.plan_t = t
             if not self.plan(t):
                 return [self.stop("找不到能走的路，自动探索已停")]
+            if not self.path:
+                return [stand]
 
         # look ahead on the path as far as the way is clear
         me = self.cell(x, y)

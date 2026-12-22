@@ -137,6 +137,19 @@ def find_car(last=None):
     return next((h for h in found if is_car(h, 1.5)), None)
 
 
+def level(log):
+    """Angle that makes the walls run straight up and across."""
+    r, c = np.where(log > 0.8)
+    if len(r) < 50:
+        return 0.0
+    best = (0, 0.0)
+    for a in np.radians(np.arange(-45, 45, 1.0)):
+        x, y = c * math.cos(a) - r * math.sin(a), c * math.sin(a) + r * math.cos(a)
+        v = sum((np.bincount((q - q.min()).astype(int)).astype(float) ** 2).sum() for q in (x, y))
+        best = max(best, (v, float(a)))
+    return best[1]
+
+
 # ---------- map + trail --------------------------------------------------------
 class Engine:
     TURN, OK, PULL = 0, 1, 2
@@ -158,7 +171,11 @@ class Engine:
         self.id = 0
         self.png = (None, None)
         self.home = home      # file with the saved floor and its stairs lines
-        self.lines = []       # [x1, y1, x2, y2]: stairs, never crossed
+        self.lines = []       # [x1, y1, x2, y2]: stairs, never crossed (on the map being drawn)
+        self.guard = None     # mapping from nothing: the saved floor, kept only to watch the stairs
+        self.guard_lines = []
+        self.marks = []       # events for the recording
+        self.clock = [0.0, None]    # seconds driven alone, running since
         self.placed = True    # False: on a saved map, but it does not know where yet
         self.ex = Explorer(self.slam, self.front, self.lines)
         self.outbox = []      # messages for the car
@@ -168,6 +185,8 @@ class Engine:
     def reset(self):
         with self.lock:
             self.slam.reset()
+            self.guard = None
+            self.clock = [0.0, None]
             if self.ex.on:
                 self.outbox.append(self.ex.stop("地图清空了，自动探索已停"))
             self.ex.clear()
@@ -183,6 +202,32 @@ class Engine:
             self.meters = 0.0
             self.started = None
             self.id += 1        # pages throw their old trail away
+
+    # ---- map from nothing, saved floor only guards the stairs --------------------
+    def fresh(self, now):
+        with self.lock:
+            if self.guard is None:
+                if not self.placed or self.slam.base is None:
+                    return False
+                self.guard, self.guard_lines = self.slam, [list(q) for q in self.lines]
+            self.slam = Slam()
+            self.slam.pose = np.array([0.0, 0.0, wrap(self.guard.pose[2] + level(self.guard.base))])
+            self.ex.slam = self.slam
+            self.ex.clear()
+            self._relate()
+            self.trail, self.meters, self.started = [], 0.0, None
+            self.clock = [0.0, None]
+            self.id += 1
+            self.marks.append({"t": "mark", "what": "fresh", "pc_t": now, "guard": [float(v) for v in self.guard.pose]})
+            return True
+
+    def _relate(self):
+        """Where the saved floor lies under the new map: moves the stairs lines there."""
+        g, s = self.guard.pose, self.slam.pose
+        a = s[2] - g[2]
+        self.rel = (a, s[:2] - rot(a) @ g[:2])
+        q = np.array(self.guard_lines, float).reshape(-1, 2) @ rot(a).T + self.rel[1]
+        self.lines[:] = q.reshape(-1, 4).tolist()
 
     def on_scan(self, data, now):
         if len(data) < 10 or data[:2] != b"LD":
@@ -200,13 +245,18 @@ class Engine:
         with self.lock:
             if self.st and j["up"] < self.st.get("up", 0):
                 self.slam.gyro = None       # restarted: its heading starts from 0 again
+                if self.guard:
+                    self.guard.gyro = None
                 self.seq = None
                 self.restarts += j.get("rst") == "brownout"   # not when the battery was changed
                 if self.ex.on:
                     if j.get("rst") == "brownout":
                         self.ex.armed, self.ex.first = False, now    # carry on by itself
                     else:
-                        self.ex.stop("车重新开机了，放好后再按一次「自动」")
+                        self.ex.stop("车断过电，认好位置后再按一次「自动跑」")
+                        self._clock(False, now)
+                if j.get("rst") != "brownout" and (self.guard or self.slam).base is not None:
+                    self.placed, self.agree = False, []      # it may have been carried: look again
             self.st = j
             if self.pending is None:
                 return []
@@ -227,12 +277,19 @@ class Engine:
                 self._find_place(t, j, p, gyro)
                 return []
             ok = self.slam.update(self.car_t, p["angle"] / 100.0, p["dist"] / 1000.0, gyro, 1 / hz)
+            watch = self.slam
+            if self.guard:
+                watch = self.guard
+                watch.update(self.car_t, p["angle"] / 100.0, p["dist"] / 1000.0, gyro, 1 / hz)
+                if ok and watch.lost == 0 and watch.score > 0.5:
+                    self._relate()
+            self.ex.sure = watch.lost == 0 and watch.score > 0.5
             if self.started is None:
                 self.started = t
             x, y, h = self.slam.pose
             if ok:
                 straight = j["cmd"] in "fb" or (j["cmd"] == "n" and not j.get("spin"))
-                state = self.PULL if straight and j.get("pull") else self.OK if straight else self.TURN
+                state = self.PULL if straight and j.get("pull") and abs(j.get("err", 0)) > 6 else self.OK if straight else self.TURN
                 if not self.trail or math.hypot(x - self.trail[-1][0], y - self.trail[-1][1]) > 0.025:
                     if self.trail:
                         step = math.hypot(x - self.trail[-1][0], y - self.trail[-1][1])
@@ -243,7 +300,19 @@ class Engine:
             a = np.radians(p["angle"][k] / 100.0)
             q = np.stack([d[k] * np.sin(a), d[k] * np.cos(a)], 1)[::2] @ rot(h).T + (x, y)
             self.dots = np.round(q, 2).reshape(-1).tolist()
-            return self.ex.tick(now, j, ok)
+            out = self.ex.tick(now, j, ok)
+            if not self.ex.on:
+                self._clock(False, now)
+            return out
+
+    def _clock(self, on, now):
+        t, since = self.clock
+        if on and since is None:
+            self.clock[1] = now
+            self.marks.append({"t": "mark", "what": "auto", "pc_t": now})
+        elif not on and since is not None:
+            self.clock = [t + now - since, None]
+            self.marks.append({"t": "mark", "what": "stop", "pc_t": now, "why": self.ex.msg})
 
     def _find_place(self, t, j, p, gyro):
         """Saved map, car switched on somewhere: three looks in a row must agree."""
@@ -254,7 +323,8 @@ class Engine:
         if t - self.try_t < 1.0:
             return
         self.try_t = t
-        pose, good, second = self.slam.locate(p["angle"] / 100.0, p["dist"] / 1000.0)
+        floor = self.guard or self.slam
+        pose, good, second = floor.locate(p["angle"] / 100.0, p["dist"] / 1000.0)
         if pose is None or good < 0.6 or good - second < 0.15:
             self.agree = []
             return
@@ -262,15 +332,20 @@ class Engine:
             self.agree = []
         self.agree.append(pose)
         if len(self.agree) >= 3:
-            s = self.slam
-            s.pose, s.key, s.key_t = pose.copy(), pose.copy(), self.car_t
-            s.t, s.gyro, s.vel[:] = self.car_t, gyro, 0
-            s.turns, s.full, s.score, s.lost = 100, len(p), good, 0
+            self._put(floor, pose, gyro, len(p), good)
+            if self.guard:      # same place on the new map
+                a, b = self.rel
+                self._put(self.slam, np.array([*(rot(a) @ pose[:2] + b), wrap(pose[2] + a)]), gyro, len(p), good)
             self.placed = True
+
+    def _put(self, s, pose, gyro, n, good):
+        s.pose, s.key, s.key_t = pose.copy(), pose.copy(), self.car_t
+        s.t, s.gyro, s.vel[:] = self.car_t, gyro, 0
+        s.turns, s.full, s.score, s.lost = max(s.turns, 100), n, good, 0
 
     def add_line(self, q):
         with self.lock:
-            if len(q) == 4 and all(abs(v) < SIZE * CELL / 2 for v in q) and math.hypot(q[2] - q[0], q[3] - q[1]) > 0.2 and len(self.lines) < 30:
+            if self.guard is None and len(q) == 4 and all(abs(v) < SIZE * CELL / 2 for v in q) and math.hypot(q[2] - q[0], q[3] - q[1]) > 0.2 and len(self.lines) < 30:
                 if self.ex.on:
                     self.outbox.append(self.ex.stop("楼梯线改了，自动探索已停"))
                 self.lines.append([round(v, 3) for v in q])
@@ -278,7 +353,7 @@ class Engine:
 
     def drop_line(self):
         with self.lock:
-            if self.lines:
+            if self.lines and self.guard is None:
                 if self.ex.on:
                     self.outbox.append(self.ex.stop("楼梯线改了，自动探索已停"))
                 self.lines.pop()
@@ -299,7 +374,7 @@ class Engine:
     def save_home(self):
         """The map as it is now becomes the saved one (the one before is kept as .old)."""
         with self.lock:
-            if not self.home or not self.placed:
+            if not self.home or not self.placed or self.guard:
                 return False
             if os.path.exists(self.home):
                 os.replace(self.home, self.home + ".old")
@@ -316,15 +391,19 @@ class Engine:
         way = h + self.front + math.pi / 2
         return ("f" if self.ex.heads_for_line(x, y, way) else "") + ("b" if self.ex.heads_for_line(x, y, way + math.pi) else "")
 
-    def auto(self, on, speed, now):
+    def auto(self, on, speed, now, fresh=False):
         with self.lock:
             if on:
-                if not self.placed or (self.lines and self.slam.base is None):   # stairs need the saved map
+                if not self.placed or (self.lines and (self.guard or self.slam).base is None):   # stairs need the saved map
+                    return
+                if fresh and not self.fresh(now):
                     return
                 self.page_t = now
                 self.ex.start(speed)
+                self._clock(True, now)
             elif self.ex.on:
                 self.outbox.append(self.ex.stop("已停"))
+                self._clock(False, now)
 
     def state(self, since, eid):
         with self.lock:
@@ -344,7 +423,9 @@ class Engine:
                                                   (c1 - SIZE / 2) * CELL, (r1 - SIZE / 2) * CELL],
                 "cmd": s.get("cmd", "s"), "err": s.get("err", 0), "hold": s.get("hold", 1),
                 "tracking": s.get("tracking", 0), "pull": s.get("pull", 0), "restarts": self.restarts,
-                "auto": self.ex.state(), "placed": self.placed, "lines": self.lines, "edge": self.edge(),
+                "auto": self.ex.state(), "placed": self.placed, "edge": self.edge(),
+                "lines": [] if self.guard else self.lines, "stairs": len(self.lines), "fresh": self.guard is not None,
+                "clock": round(self.clock[0] + (now - self.clock[1] if self.clock[1] else 0), 1),
                 "home": bool(self.home and os.path.exists(self.home)),
             }
 
@@ -431,6 +512,10 @@ def run_car(eng, host, record):
                             s.send(m)
                         if eng.ex.on and now - eng.page_t > 4:
                             s.send(eng.ex.stop("网页关掉了，自动探索已停"))
+                    while eng.marks:
+                        m = eng.marks.pop(0)
+                        if rec:
+                            rec.text({k: v for k, v in m.items() if k != "pc_t"}, m["pc_t"])
                     while eng.outbox:
                         s.send(eng.outbox.pop(0))
                 else:
@@ -547,7 +632,7 @@ def make_handler(eng):
                 if a.get("on") == "1" and a.get("stairs") != "blocked":
                     self.send_error(400)       # the page asks for this
                     return
-                eng.auto(a.get("on") == "1", int(speed) if speed.isdigit() else 200, time.time())
+                eng.auto(a.get("on") == "1", int(speed) if speed.isdigit() else 200, time.time(), a.get("fresh") == "1")
                 self._send(b"ok", "text/plain")
             elif self.path.startswith("/line?"):
                 try:
