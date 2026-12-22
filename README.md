@@ -11,8 +11,10 @@
 - [x] [LiDAR bring-up](docs/01-lidar-bringup.md)
 - [x] ESP32-S3 setup (`firmware/esp32-hello`: RGB LED + serial hello)
 - [x] [Motor test](docs/02-motor-test.md)
-- [ ] LiDAR → ESP32 → PC over WiFi
+- [x] LiDAR → ESP32 → PC over WiFi
 - [ ] [Radar view + keep straight](docs/04-radar-drive.md): drive from the LiDAR view at `http://lidarcar.local`; keep straight holds the heading on straight moves, from an MPU6050 gyro (SDA GPIO5, SCL GPIO6) or LiDAR scan matching without it
-- [ ] SLAM mapping
+- [x] [Live map](docs/05-live-map.md): drive and watch the rooms appear on the phone (`pc/live-map/start.bat`)
 - [ ] Click-to-navigate
 - [ ] Custom PCB
+
+What changed and why, in Chinese: [CHANGELOG.md](CHANGELOG.md)
