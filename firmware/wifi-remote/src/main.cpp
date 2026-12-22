@@ -42,7 +42,7 @@
 const int IN1 = 1, IN2 = 2, IN3 = 42, IN4 = 41;  // A = RIGHT wheel, B = LEFT wheel (front = caster end)
 const int MIN_PWM = 120, MAX_PWM = 255;          // motors stall below MIN_PWM
 const int TRIM_MAX = 30;                         // straight-line trim range, %
-int speed = 150;                                 // MIN_PWM..MAX_PWM
+int speed = 200;                                 // MIN_PWM..MAX_PWM; under ~180 it drifts far more
 int trim = 0;                                    // <0 slows left, >0 slows right
 unsigned long lastCmd = 0;
 WebServer server(80);

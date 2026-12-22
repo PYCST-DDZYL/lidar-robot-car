@@ -56,6 +56,7 @@ html,body{margin:0;height:100%;overflow:hidden;background:#07090d;color:#e8edf3;
 <div id="set" class="glass">
  <b>设置</b>
  <label>速度 <span id="spv"></span></label><input id="sp" type="range" min="120" max="255">
+ <small>低于 180 容易走歪（慢的时候轮子没力）。</small>
  <label>直行校准 <span id="trv"></span></label><input id="tr" type="range" min="-30" max="30">
  <small>车往左偏 → 往右拖（右轮减速）；往右偏 → 往左拖。存在小车里。</small>
  <label>雷达 0° 方向 <span id="mtv"></span></label><input id="mt" type="range" min="-180" max="180" step="1">
