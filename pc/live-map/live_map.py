@@ -6,8 +6,9 @@
 
 Then open the printed address on any device in the same WiFi. Everything stays
 on this PC: maps and recordings are never uploaded, and only addresses of the
-home network are answered. This program only listens to the car; the drive
-buttons on the page talk to the car directly, like the car's own page.
+home network are answered. The drive buttons on the page talk to the car
+directly, like the car's own page; this program only sends orders while
+"自动" (explore.py) is on and a page is open to watch it.
 """
 import argparse
 import base64
@@ -28,6 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import numpy as np
 from PIL import Image
 
+from explore import Explorer
 from slam import CELL, SIZE, Slam, rot
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -76,6 +78,10 @@ class CarSocket:
                 return op == 1, data
             if op == 8:
                 raise ConnectionError("closed")
+
+    def send(self, text):
+        b, k = text.encode(), os.urandom(4)
+        self.s.sendall(bytes([0x81, 0x80 | len(b)]) + k + bytes(c ^ k[i % 4] for i, c in enumerate(b)))
 
     def close(self):
         self.s.close()
@@ -151,11 +157,17 @@ class Engine:
         self.dots = []
         self.id = 0
         self.png = (None, None)
+        self.ex = Explorer(self.slam, self.front)
+        self.outbox = []      # messages for the car
+        self.page_t = 0       # when a page last asked: nobody watching = no driving alone
         self.reset()
 
     def reset(self):
         with self.lock:
             self.slam.reset()
+            if self.ex.on:
+                self.outbox.append(self.ex.stop("地图清空了，自动探索已停"))
+            self.ex.clear()
             self.trail = []     # [x, y, state]
             self.meters = 0.0
             self.started = None
@@ -172,15 +184,21 @@ class Engine:
         self.last_scan = now
 
     def on_status(self, j, now):
-        """The car sends one status right after every LiDAR turn: they belong together."""
+        """The car sends one status right after every LiDAR turn: they belong together.
+        Returns what the explorer wants to tell the car."""
         with self.lock:
             if self.st and j["up"] < self.st.get("up", 0):
                 self.slam.gyro = None       # restarted: its heading starts from 0 again
                 self.seq = None
                 self.restarts += j.get("rst") == "brownout"   # not when the battery was changed
+                if self.ex.on:
+                    if j.get("rst") == "brownout":
+                        self.ex.armed, self.ex.first = False, now    # carry on by itself
+                    else:
+                        self.ex.stop("车重新开机了，放好后再按一次「自动」")
             self.st = j
             if self.pending is None:
-                return
+                return []
             seq, hz, p, t = self.pending
             self.pending = None
             hz = min(max(hz, 5.0), 15.0)
@@ -199,7 +217,7 @@ class Engine:
                 self.started = t
             x, y, h = self.slam.pose
             if ok:
-                straight = j["cmd"] in "fb"
+                straight = j["cmd"] in "fb" or (j["cmd"] == "n" and not j.get("spin"))
                 state = self.PULL if straight and j.get("pull") else self.OK if straight else self.TURN
                 if not self.trail or math.hypot(x - self.trail[-1][0], y - self.trail[-1][1]) > 0.025:
                     if self.trail:
@@ -211,6 +229,15 @@ class Engine:
             a = np.radians(p["angle"][k] / 100.0)
             q = np.stack([d[k] * np.sin(a), d[k] * np.cos(a)], 1)[::2] @ rot(h).T + (x, y)
             self.dots = np.round(q, 2).reshape(-1).tolist()
+            return self.ex.tick(now, j, ok)
+
+    def auto(self, on, speed, now):
+        with self.lock:
+            if on:
+                self.page_t = now
+                self.ex.start(speed)
+            elif self.ex.on:
+                self.outbox.append(self.ex.stop("已停"))
 
     def state(self, since, eid):
         with self.lock:
@@ -230,6 +257,7 @@ class Engine:
                                                   (c1 - SIZE / 2) * CELL, (r1 - SIZE / 2) * CELL],
                 "cmd": s.get("cmd", "s"), "err": s.get("err", 0), "hold": s.get("hold", 1),
                 "tracking": s.get("tracking", 0), "pull": s.get("pull", 0), "restarts": self.restarts,
+                "auto": self.ex.state(),
             }
 
     def picture(self):
@@ -311,7 +339,12 @@ def run_car(eng, host, record):
                     if rec:
                         rec.text(j, now)
                     if j.get("t") == "st":
-                        eng.on_status(j, now)
+                        for m in eng.on_status(j, now) or []:
+                            s.send(m)
+                        if eng.ex.on and now - eng.page_t > 4:
+                            s.send(eng.ex.stop("网页关掉了，自动探索已停"))
+                    while eng.outbox:
+                        s.send(eng.outbox.pop(0))
                 else:
                     if rec:
                         rec.scan(data, now)
@@ -321,6 +354,8 @@ def run_car(eng, host, record):
                     rec.flush()
         except OSError:
             print("car lost", time.strftime("%H:%M:%S"), flush=True)
+            if eng.ex.on and eng.ex.armed:
+                eng.ex.armed, eng.ex.first = False, time.time() + 8   # give it time to come back
         finally:
             s.close()
             if rec:
@@ -404,6 +439,7 @@ def make_handler(eng):
                     since, eid = max(0, int(a.get("since", 0))), int(a.get("id", 0))
                 except ValueError:
                     since = eid = 0
+                eng.page_t = time.time()
                 self._send(json.dumps(eng.state(since, eid), ensure_ascii=False).encode(), "application/json; charset=utf-8")
             elif path == "/map.png":
                 png, box = eng.picture()
@@ -417,6 +453,11 @@ def make_handler(eng):
                 return
             if self.headers.get("X-Live-Map") != "1":
                 self.send_error(403)
+            elif self.path.startswith("/auto?"):
+                a = dict(x.split("=", 1) for x in self.path.partition("?")[2].split("&") if "=" in x)
+                speed = a.get("speed", "200")
+                eng.auto(a.get("on") == "1", int(speed) if speed.isdigit() else 200, time.time())
+                self._send(b"ok", "text/plain")
             elif self.path == "/reset":
                 eng.reset()
                 self._send(b"ok", "text/plain")

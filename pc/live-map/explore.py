@@ -1,0 +1,351 @@
+"""Lets the car map a floor by itself.
+
+Again and again: find where the map ends (free floor next to "not seen yet"),
+plan a way there that keeps off walls and furniture, and tell the car which
+way to point. The car turns and steers on its own ("nav" in hold.h) and stops
+by itself when something is close in front. When nothing is left to discover it
+visits the corners it only saw from far away, then drives back to the start.
+
+Works on 8 cm squares (2 x 2 map cells).
+"""
+import heapq
+import math
+
+import numpy as np
+
+from slam import CELL, SIZE, wrap
+
+G = 2 * CELL                 # m per planning square
+N = SIZE // 2                # squares per side
+KEEP = 3                     # squares: the middle of the car stays this far from a wall (0.24 m, no squeezing between chair legs)
+SOFT = 6                     # squares: closer than this costs extra
+NEAR = 1.3                   # m: floor closer than this to the path counts as visited
+D8 = [(1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0),
+      (1, 1, 1.414), (1, -1, 1.414), (-1, 1, 1.414), (-1, -1, 1.414)]
+
+
+def disc(r):
+    k = int(r / G) + 1
+    y, x = np.mgrid[-k:k + 1, -k:k + 1]
+    m = x * x + y * y <= (r / G) ** 2
+    return y[m], x[m]
+
+
+def grow(m, n):
+    """True squares plus everything up to n squares away (roughly round)."""
+    m = m.copy()
+    for i in range(n):
+        o = m.copy()
+        o[1:] |= m[:-1]
+        o[:-1] |= m[1:]
+        o[:, 1:] |= m[:, :-1]
+        o[:, :-1] |= m[:, 1:]
+        if i % 2:
+            o[1:, 1:] |= m[:-1, :-1]
+            o[:-1, :-1] |= m[1:, 1:]
+            o[1:, :-1] |= m[:-1, 1:]
+            o[:-1, 1:] |= m[1:, :-1]
+        m = o
+    return m
+
+
+def clusters(m):
+    """Connected groups of True squares -> list of (rows, cols)."""
+    left = set(zip(*(a.tolist() for a in np.where(m))))
+    out = []
+    while left:
+        s = left.pop()
+        todo, got = [s], [s]
+        while todo:
+            r, c = todo.pop()
+            for dr, dc, _ in D8:
+                q = (r + dr, c + dc)
+                if q in left:
+                    left.remove(q)
+                    todo.append(q)
+                    got.append(q)
+        a = np.array(got)
+        out.append((a[:, 0], a[:, 1]))
+    return out
+
+
+class Explorer:
+    def __init__(self, slam, front):
+        self.slam, self.front = slam, front
+        self.on = False
+        self.msg = ""
+        self.clear()
+
+    def clear(self):
+        self.visited = np.zeros((N, N), bool)
+        self.done = np.zeros((N, N), bool)     # places that turned out to be not reachable / not solvable
+        self.bumps = []                        # (row, col, until): something the LiDAR does not see
+        self.path = []
+        self.goal = None                       # (row, col, kind)
+        self.home = None
+
+    # ---- start / stop --------------------------------------------------------
+    def start(self, speed):
+        self.speed = int(min(255, max(170, speed)))
+        self.on, self.msg = True, "正在看周围"
+        self.path, self.goal = [], None
+        self.asked = -9.0         # when "nav on" was last sent
+        self.armed = False
+        self.plan_t = self.goal_t = self.lost_t = -9.0
+        self.track = []           # recent (t, x, y, h, wanted to drive)
+        self.back_until = -9.0
+        self.fails = 0
+        self.first = None
+        self.home_run = False
+        self.done[:] = False
+        if self.home is None:
+            self.home = tuple(self.slam.pose[:2])
+
+    def stop(self, msg):
+        if self.on:
+            self.on, self.msg = False, msg
+            self.path, self.goal = [], None
+        return "nav off"
+
+    # ---- map -> squares ------------------------------------------------------
+    @staticmethod
+    def cell(x, y):
+        return int(y / G + N / 2), int(x / G + N / 2)
+
+    @staticmethod
+    def xy(r, c):
+        return (c + 0.5 - N / 2) * G, (r + 0.5 - N / 2) * G
+
+    def squares(self, t):
+        r0, r1, c0, c1 = self.slam.bounds(24)
+        r0, c0 = r0 // 2 * 2, c0 // 2 * 2
+        r1, c1 = min(SIZE, (r1 + 1) // 2 * 2), min(SIZE, (c1 + 1) // 2 * 2)
+        q = self.slam.log[r0:r1, c0:c1]
+        q = q.reshape(q.shape[0] // 2, 2, q.shape[1] // 2, 2)
+        wall = q.max((1, 3)) > 0.5
+        free = (q.min((1, 3)) < -0.3) & ~wall
+        unknown = np.abs(q).max((1, 3)) < 0.3
+        self.r0, self.c0 = r0 // 2, c0 // 2
+        self.bumps = [b for b in self.bumps if b[2] > t]
+        for r, c, _ in self.bumps:
+            r, c = r - self.r0, c - self.c0
+            if 0 <= r < wall.shape[0] and 0 <= c < wall.shape[1]:
+                wall[max(0, r - 1):r + 2, max(0, c - 1):c + 2] = True
+        return wall, free, unknown
+
+    # ---- where next ----------------------------------------------------------
+    def plan(self, t):
+        wall, free, unknown = self.squares(t)
+        H, W = wall.shape
+        near = grow(wall, KEEP - 1)
+        ok = free & ~near
+        cost = np.ones((H, W), np.float32)
+        ring = near
+        for k in range(KEEP, SOFT):
+            ring2 = grow(ring, 1)
+            cost[ring2 & ~ring] += (SOFT - k) * 0.9
+            ring = ring2
+        x, y = self.slam.pose[:2]
+        r, c = self.cell(x, y)
+        r, c = r - self.r0, c - self.c0
+        if not (0 <= r < H and 0 <= c < W):
+            return False
+        # it may stand closer to something than it would ever drive: let it out
+        a, b = slice(max(0, r - 3), r + 4), slice(max(0, c - 3), c + 4)
+        ok[a, b] |= ~wall[a, b] & ~unknown[a, b]
+        ok[r, c] = True
+        ok[0] = ok[-1] = False
+        ok[:, 0] = ok[:, -1] = False
+        dist, prev = self._spread(ok, cost, r * W + c, W)
+        reach = np.isfinite(dist)
+        self.ok, self.shape = ok, (H, W)
+
+        sub = np.s_[self.r0:self.r0 + H, self.c0:self.c0 + W]
+        edge = np.zeros_like(free)
+        edge[1:-1, 1:-1] = free[1:-1, 1:-1] & (unknown[:-2, 1:-1] | unknown[2:, 1:-1] | unknown[1:-1, :-2] | unknown[1:-1, 2:])
+        edge &= ~self.done[sub] & ~grow(wall, 1)
+        best = None
+        for kind, m, least in (("new", edge, 4), ("near", reach & ~self.visited[sub] & ~self.done[sub], 14)):
+            if self.home_run or (best and kind == "near"):
+                break
+            for rr, cc in clusters(m):
+                if len(rr) < least:
+                    continue
+                if kind == "new":      # stand up to 0.5 m from it
+                    at = np.zeros((H, W), bool)
+                    at[rr, cc] = True
+                    at = grow(at, 6) & reach
+                    if not at.any():
+                        continue
+                    qr, qc = np.where(at)
+                else:
+                    qr, qc = rr, cc
+                d = dist[qr, qc]
+                i = int(d.argmin())
+                value = d[i] * G - min(len(rr) * G, 2.5) * 0.6
+                if best is None or value < best[0]:
+                    best = (value, int(qr[i]), int(qc[i]), kind, rr, cc)
+        if best is None:
+            if self.home_run or self.home is None:
+                hr, hc = self.cell(*self.home)
+            else:
+                self.home_run = True
+                hr, hc = self.cell(*self.home)
+            hr, hc = hr - self.r0, hc - self.c0
+            if not (0 <= hr < H and 0 <= hc < W) or not reach[hr, hc]:
+                qr, qc = np.where(reach)
+                if not len(qr):
+                    return False
+                i = int(((qr - hr) ** 2 + (qc - hc) ** 2).argmin())
+                hr, hc = int(qr[i]), int(qc[i])
+            best = (0, hr, hc, "home", None, None)
+        _, gr, gc, kind, rr, cc = best
+        g = (gr + self.r0, gc + self.c0, kind)
+        if self.goal is None or math.hypot(g[0] - self.goal[0], g[1] - self.goal[1]) > 6 or g[2] != self.goal[2]:
+            self.goal_t = t
+            self.fails = 0
+        self.goal = g
+        self.group = None if rr is None else (rr + self.r0, cc + self.c0)
+        path, k = [], gr * W + gc
+        while k >= 0:
+            path.append((k // W + self.r0, k % W + self.c0))
+            k = prev[k]
+        self.path = path[::-1]
+        self.msg = {"new": "去没看过的地方", "near": "把看得不细的地方补一遍", "home": "都看完了，回起点"}[kind]
+        return True
+
+    @staticmethod
+    def _spread(ok, cost, start, W):
+        """Cheapest way from start to every square."""
+        okl, cl = ok.reshape(-1).tolist(), cost.reshape(-1).tolist()
+        dist = [math.inf] * len(okl)
+        prev = [-1] * len(okl)
+        dist[start] = 0.0
+        heap = [(0.0, start)]
+        steps = [(dr * W + dc, w * 0.5) for dr, dc, w in D8]
+        pop, push = heapq.heappop, heapq.heappush
+        while heap:
+            d, k = pop(heap)
+            if d > dist[k]:
+                continue
+            ck = cl[k]
+            for dk, w in steps:
+                q = k + dk
+                if okl[q]:
+                    e = d + w * (ck + cl[q])
+                    if e < dist[q]:
+                        dist[q] = e
+                        prev[q] = k
+                        push(heap, (e, q))
+        return np.array(dist, np.float32).reshape(ok.shape), prev
+
+    def _clear_line(self, a, b):
+        n = int(max(abs(a[0] - b[0]), abs(a[1] - b[1]))) * 2 + 1
+        r = np.round(np.linspace(a[0], b[0], n)).astype(int) - self.r0
+        c = np.round(np.linspace(a[1], b[1], n)).astype(int) - self.c0
+        H, W = self.shape
+        return bool(((r >= 0) & (c >= 0) & (r < H) & (c < W)).all() and self.ok[r, c].all())
+
+    def give_up_goal(self):
+        """Do not try this one again."""
+        if self.goal is None:
+            return
+        spots = [self.goal[:2]] if self.group is None else list(zip(*(a.tolist() for a in self.group)))
+        for r, c in spots:
+            self.done[max(0, r - 2):r + 3, max(0, c - 2):c + 3] = True
+        if self.goal[2] == "home":
+            self.home = tuple(self.slam.pose[:2])
+        self.goal = None
+
+    # ---- one order per LiDAR turn -----------------------------------------------
+    def tick(self, t, st, ok):
+        """-> list of messages for the car. st = its status, ok = this turn fitted the map."""
+        s = self.slam
+        x, y, h = (float(v) for v in s.pose)
+        heading = st.get("heading", 0.0)
+        if ok:
+            r, c = self.cell(x, y)
+            dr, dc = disc(NEAR)
+            r, c = np.clip(r + dr, 0, N - 1), np.clip(c + dc, 0, N - 1)
+            self.visited[r, c] = True
+        if not self.on:
+            return []
+        if self.first is None:
+            self.first = t
+        if not st.get("gyro"):
+            return [self.stop("车上没有陀螺仪，不能自己跑")]
+        # is the car listening?
+        if not st.get("nav"):
+            if self.armed:
+                return [self.stop("你接手了，自动探索已停")]
+            if t - self.asked > 1.0:
+                if t - self.first > 6:
+                    return [self.stop("车没有反应：要先烧录新程序")]
+                self.asked = t
+                return ["nav on"]
+            return []
+        self.armed = True
+        stand = f"nav {heading:.1f} 0 {self.speed}"
+        if not ok or s.lost:
+            if self.lost_t < 0:
+                self.lost_t = t
+            if t - self.lost_t > 12:
+                return [self.stop("找不到自己在哪了，自动探索已停")]
+            self.msg = "找位置中"
+            return [stand]
+        self.lost_t = -9.0
+        if t - self.first < 1.5:
+            return [stand]
+        face = h + self.front + math.pi / 2         # where the car points, on the map
+        if t < self.back_until:
+            return [f"nav {heading:.1f} -1 {self.speed}"]
+
+        # stuck? wanted to drive but did not get anywhere
+        self.track.append((t, x, y, h))
+        self.track = [p for p in self.track if t - p[0] < 1.6]
+        p = self.track[0]
+        still = t - p[0] > 1.4 and math.hypot(x - p[1], y - p[2]) < 0.06 and abs(wrap(h - p[3])) < 0.25
+        if still:
+            self.track = []
+            self.back_until = t + 0.45
+            self.plan_t = -9.0
+            self.fails += 1
+            # remember it: the LiDAR may look over it
+            self.bumps.append((*self.cell(x + 0.26 * math.cos(face), y + 0.26 * math.sin(face)), t + 90))
+            if self.fails >= 3:
+                self.give_up_goal()
+                self.fails = 0
+            self.msg = "前面过不去，换条路"
+            return [f"nav {heading:.1f} -1 {self.speed}"]
+
+        # arrived?
+        if self.goal is not None:
+            gx, gy = self.xy(*self.goal[:2])
+            if math.hypot(gx - x, gy - y) < 0.2:
+                if self.goal[2] == "home":
+                    return [self.stop("整层跑完了")]
+                self.give_up_goal()         # seen from here; what is still open there cannot be solved
+                self.plan_t = -9.0
+            elif t - self.goal_t > 60:
+                self.give_up_goal()
+                self.plan_t = -9.0
+        if t - self.plan_t > 2.0 or not self.path:
+            self.plan_t = t
+            if not self.plan(t):
+                return [self.stop("找不到能走的路，自动探索已停")]
+
+        # look ahead on the path as far as the way is clear
+        me = self.cell(x, y)
+        d = [(r - me[0]) ** 2 + (c - me[1]) ** 2 for r, c in self.path]
+        i = int(np.argmin(d))
+        j = min(i + 2, len(self.path) - 1)
+        for k in range(j, min(i + 14, len(self.path))):
+            if self._clear_line(me, self.path[k]):
+                j = k
+        tx, ty = self.xy(*self.path[j])
+        want = math.atan2(ty - y, tx - x)
+        return [f"nav {heading + math.degrees(wrap(want - face)):.1f} 1 {self.speed}"]
+
+    def state(self):
+        path = [[round(v, 2) for v in self.xy(r, c)] for r, c in self.path[::3] + self.path[-1:]] if self.on else []
+        return {"on": self.on, "msg": self.msg, "path": path}
