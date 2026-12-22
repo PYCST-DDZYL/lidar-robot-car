@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>实时地图</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:#0a0e15;color:#e6edf6;font:15px/1.45 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;overflow:hidden;overscroll-behavior:none;user-select:none;-webkit-user-select:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none}
+.box{background:rgba(15,22,34,.86);border:1px solid rgba(148,163,184,.2);border-radius:14px;backdrop-filter:blur(8px)}
+#top{position:fixed;left:max(10px,env(safe-area-inset-left));top:max(10px,env(safe-area-inset-top));padding:9px 13px;max-width:calc(100% - 78px)}
+#top b{font-size:16px}#link{display:inline-block;width:9px;height:9px;border-radius:50%;background:#64748b;margin-right:7px}
+#sub{color:#a3b1c4;font-size:13px;font-variant-numeric:tabular-nums}
+#key{display:flex;flex-wrap:wrap;gap:3px 12px;color:#a3b1c4;font-size:12px;margin-top:3px}
+#key i{display:inline-block;width:16px;height:4px;border-radius:2px;margin-right:5px;vertical-align:middle}
+#tools{position:fixed;right:max(10px,env(safe-area-inset-right));top:max(10px,env(safe-area-inset-top));display:flex;flex-direction:column;gap:8px}
+button{font:inherit;color:inherit;cursor:pointer}
+#tools button{width:54px;height:50px;font-size:12px;line-height:1.2;padding:0}
+#tools button.on{background:#1d4ed8;border-color:#60a5fa}
+#pad{position:fixed;right:max(12px,env(safe-area-inset-right));bottom:max(14px,env(safe-area-inset-bottom));display:grid;grid-template-columns:repeat(3,62px);grid-auto-rows:56px;gap:7px;touch-action:none}
+#pad button{border-radius:14px;border:1px solid rgba(148,163,184,.25);background:rgba(30,41,59,.82);font-size:16px;touch-action:none}
+#pad .c{font-size:13px;color:#a3b1c4}#pad .s{background:rgba(127,29,29,.85)}#pad .act{background:#2563eb;color:#fff}
+#sp{position:fixed;left:max(12px,env(safe-area-inset-left));bottom:max(14px,env(safe-area-inset-bottom));padding:9px 13px;width:min(156px,calc(100% - 236px))}
+#sp input{width:100%;margin:4px 0 0;accent-color:#3b82f6}#sp small{color:#a3b1c4}
+#toast{position:fixed;left:50%;top:104px;transform:translateX(-50%);padding:11px 16px;max-width:88%;display:none;background:#7f1d1d;border:1px solid #f87171;border-radius:12px;font-size:15px}
+#toast.info{background:#1e3a8a;border-color:#60a5fa}
+#help{position:fixed;inset:0;margin:auto;width:min(430px,92%);height:max-content;max-height:86%;overflow:auto;padding:18px 20px;display:none;z-index:5;background:#101826}
+#help h2{margin:0 0 8px;font-size:18px}#help p{margin:8px 0;color:#cbd5e1}#help button{margin-top:8px;width:100%;padding:11px;border-radius:12px;border:0;background:#2563eb}
+@media(max-height:470px){#pad{grid-template-columns:repeat(3,54px);grid-auto-rows:44px}#tools{flex-direction:row}#tools button{height:44px}#top{max-width:46%}}
+</style></head><body>
+<canvas id="cv"></canvas>
+<div id="top" class="box"><div><span id="link"></span><b id="ttl">连接中…</b></div><div id="sub"></div>
+<div id="key"><span><i style="background:#4c9bf5"></i>直行</span><span><i style="background:#8a97a8"></i>转弯</span><span><i style="background:#ff6b6b"></i>拉不直</span></div></div>
+<div id="tools"><button id="fol" class="box">跟着<br>车</button><button id="fit" class="box on">看<br>全部</button><button id="sav" class="box">保存<br>图片</button><button id="clr" class="box">重新<br>画</button><button id="hlp" class="box">怎么<br>画的</button></div>
+<div id="sp" class="box">速度 <b id="spv"></b><input id="spd" type="range" min="120" max="255"><small>低于 180 易走歪</small></div>
+<div id="pad"><button class="c" data-d="q">左前</button><button data-d="f">前</button><button class="c" data-d="e">右前</button><button data-d="l">左</button><button class="s" data-d="s">停</button><button data-d="r">右</button><button class="c" data-d="z">左后</button><button data-d="b">后</button><button class="c" data-d="c">右后</button></div>
+<div id="toast"></div>
+<div id="help" class="box"><h2>这张图是怎么画出来的</h2>
+<p><b>1. 雷达量距离。</b>车顶的雷达每秒转 10 圈，每圈往四周打约 450 束光，量出每个方向上最近的东西有多远。</p>
+<p><b>2. 拼图。</b>电脑把每一圈和已经画好的图对齐，算出车现在在哪。转弯时用陀螺仪帮忙。</p>
+<p><b>3. 上色。</b>光停住的地方是墙或家具（白），光穿过的地方是空地（深蓝），没扫到的是黑色。同一处扫得越多越清楚。</p>
+<p><b>看不到的：</b>雷达只看它自己那个高度。桌子只看得到腿；比雷达矮的东西、玻璃、镜子、<b>往下的楼梯</b>都看不到，开车时要自己小心。</p>
+<button id="hx">知道了</button></div>
+<script>
+const $=i=>document.getElementById(i),cv=$('cv'),g=cv.getContext('2d');
+let S=null,id=0,trail=[],img=null,box=null,mapV='',loading=false,fails=0;
+let cx=0,cy=0,sc=70,follow=false,auto=true,snap=true; // view: map point in the middle, px per meter
+const LS=localStorage;
+// ---------- data from the PC ----------
+async function poll(){
+ try{
+  const r=await fetch('/state?since='+trail.length+'&id='+id),j=await r.json();fails=0;
+  if(j.id!=id||j.since==0){trail=[];id=j.id}
+  trail.splice(j.since);trail.push(...j.trail);
+  const p=S;S=j;
+  if(p&&j.restarts>p.restarts)toast('电压太低，车自己重启了：该换电池了');
+  if(j.pull&&!(p&&p.pull))toast('车一直往'+(j.pull<0?'右':'左')+'拽，给满力也拉不直：看看万向轮');
+  const v=j.id+'.'+j.map;
+  if(v!=mapV&&!loading){loading=true;loadMap(v)}
+  car(j.host);
+ }catch(e){fails++}
+ setTimeout(poll,fails>2?1000:120)}
+async function loadMap(v){
+ try{const r=await fetch('/map.png'),b=JSON.parse(r.headers.get('X-Box')),bm=await createImageBitmap(await r.blob());img=bm;box=b;mapV=v}catch(e){}
+ setTimeout(()=>loading=false,350)}
+let tT=0;function toast(t,info){const e=$('toast');e.textContent=t;e.className=info?'info':'';e.style.display='block';clearTimeout(tT);tT=setTimeout(()=>e.style.display='none',5000)}
+// ---------- drive: straight to the car, it stops by itself 0.4 s after the last command ----------
+let ws=null,wsOk=false,wsHost=null;
+function car(h){
+ if(!h||(ws&&wsHost==h))return;
+ if(ws)try{ws.onclose=null;ws.close()}catch(e){}
+ wsHost=h;ws=new WebSocket('ws://'+h+':81/');ws.binaryType='arraybuffer';
+ ws.onopen=()=>{wsOk=true};ws.onclose=()=>{wsOk=false;setTimeout(()=>{ws=null},1000)}}
+const VEC={f:[1,0],b:[-1,0],l:[0,-1],r:[0,1],q:[1,-1],e:[1,1],z:[-1,-1],c:[-1,1]},held=new Map();let cur=null,rep=null;
+function combine(){let a=0,b=0;for(const d of held.values()){if(d=='s')return null;a+=VEC[d][0];b+=VEC[d][1]}
+ a=Math.sign(a);b=Math.sign(b);if(!a&&!b)return null;return a>0?(b<0?'q':b>0?'e':'f'):a<0?(b<0?'z':b>0?'c':'b'):b<0?'l':'r'}
+function send(m){if(ws&&ws.readyState==1)ws.send(m)}
+function drive(){const d=combine();document.querySelectorAll('#pad button').forEach(b=>b.classList.toggle('act',b.dataset.d==d));
+ if(d==cur)return;cur=d;clearInterval(rep);
+ if(d){if(!wsOk)toast('还没连上小车，按键没有用');const go=()=>send('cmd '+cur+' '+$('spd').value);go();rep=setInterval(go,150)}else send('cmd s 0')}
+function halt(){held.clear();drive();send('cmd s 0')}
+document.querySelectorAll('#pad button').forEach(b=>{
+ b.addEventListener('pointerdown',e=>{e.preventDefault();b.setPointerCapture(e.pointerId);if(b.dataset.d=='s')return halt();held.set('p'+e.pointerId,b.dataset.d);drive()});
+ ['pointerup','pointercancel'].forEach(n=>b.addEventListener(n,e=>{held.delete('p'+e.pointerId);drive()}))});
+$('pad').addEventListener('contextmenu',e=>e.preventDefault());
+const KEYS={ArrowUp:'f',KeyW:'f',ArrowDown:'b',KeyS:'b',ArrowLeft:'l',KeyA:'l',ArrowRight:'r',KeyD:'r',KeyQ:'q',KeyE:'e',KeyZ:'z',KeyC:'c'};
+addEventListener('keydown',e=>{if(e.code=='Space'){e.preventDefault();return halt()}const d=KEYS[e.code];if(!d||e.repeat||e.ctrlKey||e.metaKey)return;e.preventDefault();held.set(e.code,d);drive()});
+addEventListener('keyup',e=>{if(KEYS[e.code]){held.delete(e.code);drive()}});
+addEventListener('blur',halt);document.addEventListener('visibilitychange',()=>{if(document.hidden)halt()});
+$('spd').value=LS.mapSpeed||200;$('spv').textContent=$('spd').value;$('spd').oninput=e=>{$('spv').textContent=e.target.value;LS.mapSpeed=e.target.value};
+// ---------- buttons ----------
+function view(f,a){follow=f;auto=a;$('fol').classList.toggle('on',f);$('fit').classList.toggle('on',a)}
+$('fol').onclick=()=>{view(!follow,false);if(follow)sc=Math.max(sc,60)};
+$('fit').onclick=()=>{view(false,true);snap=true};
+$('hlp').onclick=()=>$('help').style.display='block';$('hx').onclick=()=>$('help').style.display='none';
+let arm=0;$('clr').onclick=async()=>{if(Date.now()-arm>3000){arm=Date.now();return toast('再按一次「重新画」就清空现在的图',1)}arm=0;await fetch('/reset',{method:'POST',headers:{'X-Live-Map':'1'}});trail=[];img=null;toast('已清空，重新开始画',1)};
+$('sav').onclick=()=>{if(!box)return toast('还没有图',1);
+ const k=100,c=document.createElement('canvas'),w=box[2]-box[0],h=box[3]-box[1];c.width=w*k;c.height=h*k;const q=c.getContext('2d');q.fillStyle='#0a0e15';q.fillRect(0,0,c.width,c.height);
+ paint(q,(x,y)=>[(x-box[0])*k,(box[3]-y)*k],k,false);q.fillStyle='#e6edf6';q.fillRect(30,c.height-34,k,5);q.font='22px system-ui';q.fillText('1 米',30,c.height-44);
+ c.toBlob(b=>{const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='房间地图.png';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),9e3)});toast('图片已保存',1)};
+// ---------- view: drag, wheel, pinch ----------
+const pts=new Map();let pinch=0;
+cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);pts.set(e.pointerId,[e.clientX,e.clientY]);pinch=0});
+cv.addEventListener('pointermove',e=>{const o=pts.get(e.pointerId);if(!o)return;const n=[e.clientX,e.clientY];
+ if(pts.size==1){if(Math.hypot(n[0]-o[0],n[1]-o[1])<1)return;cx-=(n[0]-o[0])/sc;cy+=(n[1]-o[1])/sc;view(false,false)}
+ pts.set(e.pointerId,n);
+ if(pts.size==2){const[a,b]=[...pts.values()],d=Math.hypot(a[0]-b[0],a[1]-b[1]);if(pinch)zoom(d/pinch,(a[0]+b[0])/2,(a[1]+b[1])/2);pinch=d}});
+['pointerup','pointercancel'].forEach(n=>cv.addEventListener(n,e=>{pts.delete(e.pointerId);pinch=0}));
+function zoom(f,x,y){const o=sc;sc=Math.min(400,Math.max(12,sc*f));view(follow,false);if(!follow){cx+=(x-innerWidth/2)*(1/o-1/sc);cy-=(y-innerHeight/2)*(1/o-1/sc)}}
+cv.addEventListener('wheel',e=>{e.preventDefault();zoom(e.deltaY<0?1.15:1/1.15,e.clientX,e.clientY)},{passive:false});
+// ---------- drawing ----------
+const COL=['#8a97a8','#4c9bf5','#ff6b6b'];
+function paint(q,P,k,live){
+ if(img&&box){const[a,b]=P(box[0],box[3]);q.imageSmoothingEnabled=k<60;q.imageSmoothingQuality='high';q.drawImage(img,a,b,(box[2]-box[0])*k,(box[3]-box[1])*k)}
+ if(live&&S&&S.dots.length){q.fillStyle='rgba(45,212,191,.75)';const r=Math.max(1.3,k*.012);for(let i=0;i<S.dots.length;i+=2){const[x,y]=P(S.dots[i],S.dots[i+1]);q.fillRect(x-r,y-r,2*r,2*r)}}
+ q.lineJoin=q.lineCap='round';
+ for(let i=1;i<trail.length;){const c=trail[i][2];q.beginPath();q.moveTo(...P(trail[i-1][0],trail[i-1][1]));
+  while(i<trail.length&&trail[i][2]==c){const a=trail[i-1],b=trail[i];Math.hypot(a[0]-b[0],a[1]-b[1])<.6?q.lineTo(...P(b[0],b[1])):q.moveTo(...P(b[0],b[1]));i++}
+  q.strokeStyle=COL[c];q.lineWidth=Math.max(c==2?4:2,k*(c==2?.05:c?.032:.02));q.stroke()}
+ if(trail.length){const[x,y]=P(trail[0][0],trail[0][1]);q.beginPath();q.arc(x,y,Math.max(5,k*.06),0,7);q.fillStyle='#0a0e15';q.fill();q.lineWidth=3;q.strokeStyle='#fff';q.stroke()}
+ if(S&&S.map){const[x,y]=P(S.pose[0],S.pose[1]);q.save();q.translate(x,y);q.rotate(Math.PI/2-S.pose[2]);const u=Math.max(k,55),w=.15*u,l=.21*u;
+  q.beginPath();q.moveTo(0,-l*.62);q.lineTo(w*.55,-l*.2);q.lineTo(w*.55,l*.5);q.lineTo(-w*.55,l*.5);q.lineTo(-w*.55,-l*.2);q.closePath();q.fillStyle='#fbbf24';q.fill();q.lineWidth=2;q.strokeStyle='#0a0e15';q.stroke();q.restore()}}
+function frame(){
+ const R=devicePixelRatio||1,W=innerWidth,H=innerHeight;if(cv.width!=W*R||cv.height!=H*R){cv.width=W*R;cv.height=H*R}
+ if(S){
+  if(auto&&box){const w=box[2]-box[0],h=box[3]-box[1],s=Math.min((W-24)/w,(H-(H>W?330:40))/h);const e=snap?1:.15;snap=false;sc+=(s-sc)*e;cx+=((box[0]+box[2])/2-cx)*e;cy+=((box[1]+box[3])/2-(H>W?70/sc:0)-cy)*e}
+  else if(follow){cx+=(S.pose[0]-cx)*.15;cy+=(S.pose[1]-(H>W?60/sc:0)-cy)*.15}}
+ g.setTransform(R,0,0,R,0,0);g.fillStyle='#0a0e15';g.fillRect(0,0,W,H);
+ const P=(x,y)=>[W/2+(x-cx)*sc,H/2-(y-cy)*sc];
+ const st=sc>45?1:sc>18?2:5;g.strokeStyle='rgba(148,163,184,.07)';g.lineWidth=1;g.beginPath();
+ for(let x=Math.ceil((cx-W/2/sc)/st)*st;x<cx+W/2/sc;x+=st){const a=P(x,0)[0];g.moveTo(a,0);g.lineTo(a,H)}
+ for(let y=Math.ceil((cy-H/2/sc)/st)*st;y<cy+H/2/sc;y+=st){const b=P(0,y)[1];g.moveTo(0,b);g.lineTo(W,b)}g.stroke();
+ paint(g,P,sc,true);
+ // status
+ let t='连不上电脑上的程序',c='#ef4444',s='';
+ if(S&&fails<3){const ok=S.link=='已连上';t=ok?(S.lidar?(S.lost?'找位置中，慢一点':'正在画'):'雷达没有数据'):S.link=='找车中'?'在找小车…（先打开车的电池）':S.link;c=ok?(S.lidar&&!S.lost?'#22c55e':'#f59e0b'):S.link.startsWith('回放')?'#60a5fa':'#f59e0b';
+  s='走了 '+S.meters+' 米 · 扫到 '+S.area+' ㎡'+(S.tracking&&'fb'.includes(S.cmd)?' · 车头偏 '+Math.abs(S.err).toFixed(1)+'°':'')}
+ if($('ttl').textContent!=t)$('ttl').textContent=t;$('link').style.background=c;if($('sub').textContent!=s)$('sub').textContent=s;
+ requestAnimationFrame(frame)}
+poll();requestAnimationFrame(frame);
+</script></body></html>

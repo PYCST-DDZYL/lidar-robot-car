@@ -11,3 +11,6 @@ Thumbs.db
 secrets.h
 .venv/
 __pycache__/
+# Live map: drives and maps of the home stay on this PC
+pc/live-map/recordings/
+pc/live-map/last_car.txt

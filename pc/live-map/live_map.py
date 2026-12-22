@@ -1,0 +1,457 @@
+"""Live room map: drive the car and watch the map grow, on the phone or the PC.
+
+    python live_map.py                        find the car on this network
+    python live_map.py --host 192.168.1.50    or say where it is
+    python live_map.py --replay recordings/x  play a recording again (--speed 5)
+
+Then open the printed address on any device in the same WiFi. Everything stays
+on this PC: maps and recordings are never uploaded, and only addresses of the
+home network are answered. This program only listens to the car; the drive
+buttons on the page talk to the car directly, like the car's own page.
+"""
+import argparse
+import base64
+import concurrent.futures
+import io
+import ipaddress
+import json
+import math
+import os
+import socket
+import struct
+import sys
+import threading
+import time
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import numpy as np
+from PIL import Image
+
+from slam import CELL, SIZE, Slam, rot
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+POINT = np.dtype([("angle", "<u2"), ("dist", "<u2"), ("intensity", "u1")])
+CAR_PORT = 81
+
+
+# ---------- the car's WebSocket ----------------------------------------------
+class CarSocket:
+    """Just enough WebSocket to read the car's messages."""
+
+    def __init__(self, host, timeout=3):
+        self.s = socket.create_connection((host, CAR_PORT), timeout=timeout)
+        key = base64.b64encode(os.urandom(16)).decode()
+        self.s.sendall((f"GET / HTTP/1.1\r\nHost: {host}:{CAR_PORT}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                        f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+        self.buf = b""
+        while b"\r\n\r\n" not in self.buf:
+            self._more()
+        head, self.buf = self.buf.split(b"\r\n\r\n", 1)
+        if b" 101 " not in head.split(b"\r\n")[0]:
+            raise ConnectionError("not a WebSocket")
+
+    def _more(self):
+        d = self.s.recv(65536)
+        if not d:
+            raise ConnectionError("closed")
+        self.buf += d
+
+    def read(self):
+        """-> (is_text, payload)"""
+        while True:
+            while len(self.buf) < 2:
+                self._more()
+            n, off = self.buf[1] & 127, 2
+            if n == 126:
+                while len(self.buf) < 4:
+                    self._more()
+                n, off = int.from_bytes(self.buf[2:4], "big"), 4
+            elif n == 127:
+                raise ConnectionError("message too big")
+            while len(self.buf) < off + n:
+                self._more()
+            op, data, self.buf = self.buf[0] & 15, self.buf[off:off + n], self.buf[off + n:]
+            if op in (1, 2):
+                return op == 1, data
+            if op == 8:
+                raise ConnectionError("closed")
+
+    def close(self):
+        self.s.close()
+
+
+def is_car(host, timeout=0.6):
+    try:
+        s = CarSocket(host, timeout)
+        try:
+            for _ in range(4):
+                text, data = s.read()
+                if (text and b'"t":"st"' in data) or data[:2] == b"LD":
+                    return True
+        finally:
+            s.close()
+    except (OSError, ValueError):
+        pass
+    return False
+
+
+def my_ip():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("192.168.4.1", 9))  # sends nothing, only picks the network card
+        ip = s.getsockname()[0]
+        s.connect(("10.255.255.255", 9))
+        return s.getsockname()[0] or ip
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        s.close()
+
+
+def find_car(last=None):
+    """Last address, the names it uses, then every address of this home network."""
+    for h in [last, "lidarcar.local", "192.168.4.1"]:
+        if h and is_car(h, 1.5):
+            return h
+    ip = my_ip()
+    if not ipaddress.ip_address(ip).is_private or ip.startswith("127."):
+        return None
+    hosts = [str(h) for h in ipaddress.ip_network(ip + "/24", strict=False).hosts() if str(h) != ip]
+
+    def open_port(h):
+        try:
+            socket.create_connection((h, CAR_PORT), timeout=0.5).close()
+            return h
+        except OSError:
+            return None
+
+    with concurrent.futures.ThreadPoolExecutor(64) as ex:
+        found = [h for h in ex.map(open_port, hosts) if h]
+    return next((h for h in found if is_car(h, 1.5)), None)
+
+
+# ---------- map + trail --------------------------------------------------------
+class Engine:
+    TURN, OK, PULL = 0, 1, 2
+
+    def __init__(self, front_deg):
+        self.lock = threading.RLock()
+        self.slam = Slam()
+        self.front = math.radians(front_deg)   # car front, counter-clockwise from the LiDAR's 0 mark
+        self.host = None
+        self.link = "找车中"
+        self.st = {}
+        self.pending = None
+        self.car_t = None
+        self.seq = None
+        self.pc_t = 0
+        self.last_scan = 0
+        self.restarts = 0
+        self.dots = []
+        self.id = 0
+        self.png = (None, None)
+        self.reset()
+
+    def reset(self):
+        with self.lock:
+            self.slam.reset()
+            self.trail = []     # [x, y, state]
+            self.meters = 0.0
+            self.started = None
+            self.id += 1        # pages throw their old trail away
+
+    def on_scan(self, data, now):
+        if len(data) < 10 or data[:2] != b"LD":
+            return
+        speed, n = struct.unpack_from("<HH", data, 6)
+        if len(data) != 10 + 5 * n:
+            return
+        self.pending = (struct.unpack_from("<H", data, 4)[0], speed / 360 or 10.0,
+                        np.frombuffer(data, POINT, n, 10), now)
+        self.last_scan = now
+
+    def on_status(self, j, now):
+        """The car sends one status right after every LiDAR turn: they belong together."""
+        with self.lock:
+            if self.st and j["up"] < self.st.get("up", 0):
+                self.slam.gyro = None       # restarted: its heading starts from 0 again
+                self.seq = None
+                self.restarts += 1
+            self.st = j
+            if self.pending is None:
+                return
+            seq, hz, p, t = self.pending
+            self.pending = None
+            hz = min(max(hz, 5.0), 15.0)
+            ds = None if self.seq is None else (seq - self.seq) & 0xFFFF
+            real = t - self.pc_t
+            if self.car_t is None:
+                self.car_t = t
+            elif ds and ds < 100 and real < ds / hz + 0.4:
+                self.car_t += ds / hz       # by turn number: WiFi delays do not matter
+            else:
+                self.car_t += max(real, 0.6)
+            self.seq, self.pc_t = seq, t
+            gyro = math.radians(j["heading"]) if j.get("gyro") else None
+            ok = self.slam.update(self.car_t, p["angle"] / 100.0, p["dist"] / 1000.0, gyro, 1 / hz)
+            if self.started is None:
+                self.started = t
+            x, y, h = self.slam.pose
+            if ok:
+                straight = j["cmd"] in "fb"
+                state = self.PULL if straight and j.get("pull") else self.OK if straight else self.TURN
+                if not self.trail or math.hypot(x - self.trail[-1][0], y - self.trail[-1][1]) > 0.025:
+                    if self.trail:
+                        step = math.hypot(x - self.trail[-1][0], y - self.trail[-1][1])
+                        self.meters += step if step < 1 else 0
+                    self.trail.append([round(x, 3), round(y, 3), state])
+            d = p["dist"] / 1000.0
+            k = (d > 0.18) & (d < 11)
+            a = np.radians(p["angle"][k] / 100.0)
+            q = np.stack([d[k] * np.sin(a), d[k] * np.cos(a)], 1)[::2] @ rot(h).T + (x, y)
+            self.dots = np.round(q, 2).reshape(-1).tolist()
+
+    def state(self, since, eid):
+        with self.lock:
+            if eid != self.id or since > len(self.trail):
+                since = 0
+            s, now = self.st, time.time()
+            r0, r1, c0, c1 = self.slam.bounds()
+            x, y, h = (float(v) for v in self.slam.pose)
+            return {
+                "id": self.id, "link": self.link, "host": self.host, "lidar": now - self.last_scan < 1,
+                "pose": [round(x, 3), round(y, 3), round(h + self.front + math.pi / 2, 4)],
+                "lost": self.slam.lost > 3, "score": round(self.slam.score, 2),
+                "since": since, "trail": self.trail[since:], "meters": round(self.meters, 1),
+                "area": round(float((self.slam.log < -0.3).sum()) * CELL * CELL, 1),
+                "dots": self.dots if now - self.last_scan < 1 else [],
+                "map": self.slam.version, "box": [(c0 - SIZE / 2) * CELL, (r0 - SIZE / 2) * CELL,
+                                                  (c1 - SIZE / 2) * CELL, (r1 - SIZE / 2) * CELL],
+                "cmd": s.get("cmd", "s"), "err": s.get("err", 0), "hold": s.get("hold", 1),
+                "tracking": s.get("tracking", 0), "pull": s.get("pull", 0), "restarts": self.restarts,
+            }
+
+    def picture(self):
+        """Map as PNG (transparent = not seen yet), with the box it covers."""
+        with self.lock:
+            v = (self.id, self.slam.version)
+            if self.png[0] == v:
+                return self.png[1]
+            r0, r1, c0, c1 = self.slam.bounds()
+            g = self.slam.log[r0:r1, c0:c1].copy()
+        free = np.clip(-g / 1.2, 0, 1)[..., None]
+        wall = np.clip((g - 0.3) / 1.6, 0, 1)[..., None]
+        rgb = np.array([30, 41, 59]) * (1 - wall) + np.array([226, 232, 240]) * wall
+        alpha = np.maximum(free, wall) * 255
+        im = Image.fromarray(np.concatenate([rgb, alpha], 2).astype(np.uint8)[::-1], "RGBA")
+        b = io.BytesIO()
+        im.save(b, "PNG", compress_level=1)
+        box = [(c0 - SIZE / 2) * CELL, (r0 - SIZE / 2) * CELL, (c1 - SIZE / 2) * CELL, (r1 - SIZE / 2) * CELL]
+        out = (b.getvalue(), json.dumps(box))
+        with self.lock:
+            self.png = (v, out)
+        return out
+
+
+# ---------- sources ------------------------------------------------------------
+class Recorder:
+    """Keeps what the car sent: <name>.jsonl (status) and <name>.scans (LiDAR)."""
+
+    def __init__(self):
+        d = os.path.join(HERE, "recordings")
+        os.makedirs(d, exist_ok=True)
+        base = os.path.join(d, time.strftime("%Y%m%d-%H%M%S"))
+        self.j = open(base + ".jsonl", "a", encoding="utf-8")
+        self.s = open(base + ".scans", "ab")
+
+    def text(self, j, now):
+        self.j.write(json.dumps({**j, "pc_t": round(now, 3)}) + "\n")
+
+    def scan(self, data, now):
+        self.s.write(struct.pack("<dI", now, len(data)) + data)
+
+    def flush(self):
+        self.j.flush()
+        self.s.flush()
+
+
+def run_car(eng, host, record):
+    memo = os.path.join(HERE, "last_car.txt")
+    last = host or (open(memo).read().strip() if os.path.exists(memo) else None)
+    rec = None
+    while True:
+        eng.link = "找车中"
+        h = host or find_car(last)
+        if not h:
+            time.sleep(5)
+            continue
+        try:
+            s = CarSocket(h)
+        except OSError:
+            time.sleep(1)
+            continue
+        if h != last and not host:
+            with open(memo, "w") as f:
+                f.write(h)
+        last, eng.host, eng.link = h, h, "已连上"
+        print("car connected", time.strftime("%H:%M:%S"), flush=True)
+        n = 0
+        try:
+            while True:
+                text, data = s.read()
+                now = time.time()
+                if record and rec is None:
+                    rec = Recorder()
+                if text:
+                    try:
+                        j = json.loads(data)
+                    except ValueError:
+                        continue
+                    if rec:
+                        rec.text(j, now)
+                    if j.get("t") == "st":
+                        eng.on_status(j, now)
+                else:
+                    if rec:
+                        rec.scan(data, now)
+                    eng.on_scan(data, now)
+                n += 1
+                if rec and n % 20 == 0:
+                    rec.flush()
+        except OSError:
+            print("car lost", time.strftime("%H:%M:%S"), flush=True)
+        finally:
+            s.close()
+            if rec:
+                rec.flush()
+        time.sleep(0.5)
+
+
+def run_replay(eng, base, speed):
+    ev = []
+    with open(base + ".jsonl", encoding="utf-8") as f:
+        for i, line in enumerate(f):
+            j = json.loads(line)
+            if j.get("t") == "st":
+                ev.append((j["pc_t"], 1, i, j))
+    with open(base + ".scans", "rb") as f:
+        raw = f.read()
+    off = i = 0
+    while off + 12 <= len(raw):
+        t, n = struct.unpack_from("<dI", raw, off)
+        ev.append((round(t - 0.0005, 3), 0, i, raw[off + 12:off + 12 + n]))
+        off += 12 + n
+        i += 1
+    ev.sort(key=lambda e: e[:3])
+    eng.link, eng.host = "回放", None
+    t0, w0 = ev[0][0], time.time()
+    for t, kind, _, x in ev:
+        wait = (t - t0) / speed - (time.time() - w0)
+        if wait > 0:
+            time.sleep(min(wait, 1))
+        if kind:
+            eng.on_status(x, t)
+        else:
+            eng.on_scan(x, t)
+        eng.last_scan = time.time()
+    eng.link = "回放结束"
+    print("replay finished", flush=True)
+
+
+# ---------- web page -------------------------------------------------------------
+def make_handler(eng):
+    page = os.path.join(HERE, "page.html")
+
+    class H(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):
+            pass
+
+        def _send(self, body, kind, extra=()):
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            for k, v in extra:
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _home(self):
+            """Only devices of the home network, only by address (not via some website's name)."""
+            name = (self.headers.get("Host") or "").rsplit(":", 1)[0]
+            try:
+                ok = name == "localhost" or ipaddress.ip_address(name).is_private
+            except ValueError:
+                ok = False
+            if ok and ipaddress.ip_address(self.client_address[0]).is_private:
+                return True
+            self.send_error(403)
+            return False
+
+        def do_GET(self):
+            if not self._home():
+                return
+            path, _, q = self.path.partition("?")
+            if path == "/":
+                with open(page, "rb") as f:
+                    self._send(f.read(), "text/html; charset=utf-8")
+            elif path == "/state":
+                a = dict(x.split("=", 1) for x in q.split("&") if "=" in x)
+                try:
+                    since, eid = max(0, int(a.get("since", 0))), int(a.get("id", 0))
+                except ValueError:
+                    since = eid = 0
+                self._send(json.dumps(eng.state(since, eid), ensure_ascii=False).encode(), "application/json; charset=utf-8")
+            elif path == "/map.png":
+                png, box = eng.picture()
+                self._send(png, "image/png", [("X-Box", box)])
+            else:
+                self.send_error(404)
+
+        def do_POST(self):
+            # the own header cannot be sent by other websites without asking first
+            if not self._home():
+                return
+            if self.headers.get("X-Live-Map") != "1":
+                self.send_error(403)
+            elif self.path == "/reset":
+                eng.reset()
+                self._send(b"ok", "text/plain")
+            else:
+                self.send_error(404)
+
+    return H
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--host", help="address of the car (default: search)")
+    ap.add_argument("--port", type=int, default=8090)
+    ap.add_argument("--front", type=float, default=90, help="car front, degrees counter-clockwise from the LiDAR's 0 mark")
+    ap.add_argument("--no-record", action="store_true", help="do not keep a recording")
+    ap.add_argument("--replay", help="recording to play, without .jsonl/.scans")
+    ap.add_argument("--speed", type=float, default=1)
+    ap.add_argument("--open", action="store_true", help="open the page in the browser")
+    a = ap.parse_args()
+    eng = Engine(a.front)
+    if a.replay:
+        work = threading.Thread(target=run_replay, args=(eng, a.replay, a.speed), daemon=True)
+    else:
+        work = threading.Thread(target=run_car, args=(eng, a.host, not a.no_record), daemon=True)
+    work.start()
+    srv = ThreadingHTTPServer(("0.0.0.0", a.port), make_handler(eng))
+    srv.daemon_threads = True
+    print(f"Open  http://localhost:{a.port}  here, or  http://{my_ip()}:{a.port}  on the phone (same WiFi)", flush=True)
+    if a.open:
+        webbrowser.open(f"http://localhost:{a.port}")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()
