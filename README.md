@@ -14,6 +14,7 @@
 - [x] LiDAR → ESP32 → PC over WiFi
 - [ ] [Radar view + keep straight](docs/04-radar-drive.md): drive from the LiDAR view at `http://lidarcar.local`; keep straight holds the heading on straight moves, from an MPU6050 gyro (SDA GPIO5, SCL GPIO6) or LiDAR scan matching without it
 - [x] [Live map](docs/05-live-map.md): drive and watch the rooms appear on the phone (`pc/live-map/start.bat`)
+- [ ] Drive round the floor by itself: works in simulation, not yet tried on the car
 - [ ] Click-to-navigate
 - [ ] Custom PCB
 
