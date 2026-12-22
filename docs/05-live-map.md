@@ -21,9 +21,19 @@ Drive the car and watch the rooms appear, on the phone or the PC. No flashing ne
 
 The PC only says which way to point (`nav <heading> <1 forward | 0 turn | -1 back> <speed>`, after `nav on`); the car turns and steers by gyro at 50 Hz (`hold.h`), so WiFi delays and the drift to the right do not matter.
 
-**It stops when** any drive button on any page is pressed, no page is watching for 4 s, the car gets no order for 0.4 s, something is within 0.30 m in front (the car checks this itself, forward only), or it does not know where it is for 12 s. After a low-voltage restart it carries on; after a battery change it waits for the button.
+**It stops when** any drive button on any page is pressed, no page is watching for 4 s, the car gets no order for 0.4 s, something is within 0.30 m in front (the car checks this itself, forward only), or it does not know where it is for 12 s. After a low-voltage restart it carries on; after a power loss or battery change it finds its place again and waits for the button.
 
-**Tested in simulation only so far**, with the real `hold.h`, on the recorded floor: 4 runs, 100–150 s each, no contact, also with random pulls to the right and two obstacles the LiDAR cannot see. It cannot see cables or socks: clear small things away. Stairs: see below.
+When every way left looks blocked it waits 2.5 s twice (people move on), then tries narrower places (0.16 m) if more than a metre of unseen edge lies behind.
+
+**First real run** (2026-12-21): 112 s and 48 m by itself, never closer than 0.63 m to the stairs line, never unsure where it was; cut short by two complete power losses. It cannot see cables or socks: clear small things away. Stairs: see below.
+
+## Mapping from nothing, and filming it
+
+从零扫描 starts with an empty map: what is drawn and where the car goes come only from what it sees now. The saved floor keeps running unseen in the background and only guards the stairs lines. The page counts down 3-2-1 and switches to a plain picture with a large clock, made to be filmed.
+
+`python render_video.py recordings/<name>` turns the recording into a clean video of the map growing (default 1080x1920, 30 fps, real time, same clock; needs ffmpeg).
+
+Checked in simulation with a person walking 1.2 m behind the car: 8 of 8 runs complete in 78–138 s, no contact, no legs left on the map, at least 0.47 m from the (unblocked) stairs.
 
 ## Stairs
 
