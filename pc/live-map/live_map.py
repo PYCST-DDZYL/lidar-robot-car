@@ -115,15 +115,19 @@ def my_ip():
         s.close()
 
 
-def find_car(last=None):
-    """Last address, the names it uses, then every address of this home network."""
+def find_car(last=None, search=False):
+    """Last address, the names it uses, then every address of this network - but only
+    on the network the car was last seen in (or with --search), never on a foreign one."""
     for h in [last, "lidarcar.local", "192.168.4.1"]:
         if h and is_car(h, 1.5):
             return h
     ip = my_ip()
     if not ipaddress.ip_address(ip).is_private or ip.startswith("127."):
         return None
-    hosts = [str(h) for h in ipaddress.ip_network(ip + "/24", strict=False).hosts() if str(h) != ip]
+    net = ipaddress.ip_network(ip + "/24", strict=False)
+    if not search and not (last and last.count(".") == 3 and ipaddress.ip_address(last) in net):
+        return None
+    hosts = [str(h) for h in net.hosts() if str(h) != ip]
 
     def open_port(h):
         try:
@@ -473,13 +477,13 @@ class Recorder:
         self.s.flush()
 
 
-def run_car(eng, host, record):
+def run_car(eng, host, record, search=False):
     memo = os.path.join(HERE, "last_car.txt")
     last = host or (open(memo).read().strip() if os.path.exists(memo) else None)
     rec = None
     while True:
         eng.link = "找车中"
-        h = host or find_car(last)
+        h = host or find_car(last, search)
         if not h:
             time.sleep(5)
             continue
@@ -655,6 +659,7 @@ def make_handler(eng):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", help="address of the car (default: search)")
+    ap.add_argument("--search", action="store_true", help="look for the car on this network even if it was never seen here")
     ap.add_argument("--port", type=int, default=8090)
     ap.add_argument("--front", type=float, default=90, help="car front, degrees counter-clockwise from the LiDAR's 0 mark")
     ap.add_argument("--no-record", action="store_true", help="do not keep a recording")
@@ -668,7 +673,7 @@ def main():
     if a.replay:
         work = threading.Thread(target=run_replay, args=(eng, a.replay, a.speed), daemon=True)
     else:
-        work = threading.Thread(target=run_car, args=(eng, a.host, not a.no_record), daemon=True)
+        work = threading.Thread(target=run_car, args=(eng, a.host, not a.no_record, a.search), daemon=True)
     ThreadingHTTPServer.allow_reuse_address = os.name != "nt"  # Windows would let two copies share the port
     ThreadingHTTPServer.daemon_threads = True
     try:
