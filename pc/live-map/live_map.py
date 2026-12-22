@@ -177,7 +177,7 @@ class Engine:
             if self.st and j["up"] < self.st.get("up", 0):
                 self.slam.gyro = None       # restarted: its heading starts from 0 again
                 self.seq = None
-                self.restarts += 1
+                self.restarts += j.get("rst") == "brownout"   # not when the battery was changed
             self.st = j
             if self.pending is None:
                 return
