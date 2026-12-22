@@ -23,6 +23,18 @@ The PC only says which way to point (`nav <heading> <1 forward | 0 turn | -1 bac
 
 **It stops when** any drive button on any page is pressed, no page is watching for 4 s, the car gets no order for 0.4 s, something is within 0.30 m in front (the car checks this itself, forward only), or it does not know where it is for 12 s. After a low-voltage restart it carries on; after a battery change it waits for the button.
 
-**Tested in simulation only so far**, with the real `hold.h`, on the recorded floor: 4 runs, 100–150 s each, no contact, also with random pulls to the right and two obstacles the LiDAR cannot see. It cannot see stairs going down, cables or socks: do not use it on a floor with open stairs, and clear small things away.
+**Tested in simulation only so far**, with the real `hold.h`, on the recorded floor: 4 runs, 100–150 s each, no contact, also with random pulls to the right and two obstacles the LiDAR cannot see. It cannot see cables or socks: clear small things away. Stairs: see below.
+
+## Stairs
+
+To the LiDAR, stairs going down look like free floor: in simulation the car drove straight into them. So:
+
+1. **Block the opening** with something the LiDAR sees and the car cannot push (box, suitcase). This is the real protection; everything below is a second line.
+2. **Mark it on the map** (楼梯线: drag from one side of the opening to the other). Driving by itself keeps 0.48 m away and stops everything below 0.36 m; the drive buttons on this page refuse to drive onto the line. The car's own page (`lidarcar.local`) does not know the lines.
+3. 自动跑 only starts after both are confirmed, and with lines only on the saved map.
+
+**Saved floor** (`maps/home.npz`, stays on the PC): the program starts from it, and the car finds out by itself where it stands (stand still for ~3 s; three looks must agree). Scans are always fitted to the saved map, not to what was just drawn: before that, a slip while turning could redraw the map, agree with itself and end up 0.67 m off. Another floor: `start.bat --new`, drive round, draw the lines, 把现在的图存成家里的地图.
+
+**Checked:** place found in 45 of 45 real scans, with a map from an earlier drive. 24 simulated runs with moved furniture, strong pulls and slow WiFi: never on the stairs, closest 0.33 m, position at most 0.20 m off.
 
 **Private:** only addresses of the home network are answered. Recordings (`pc/live-map/recordings/`) and maps stay on the PC and are not in git. Play one again: `start.bat --replay recordings\<name> --speed 5`.

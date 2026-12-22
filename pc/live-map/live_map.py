@@ -30,7 +30,7 @@ import numpy as np
 from PIL import Image
 
 from explore import Explorer
-from slam import CELL, SIZE, Slam, rot
+from slam import CELL, SIZE, Slam, rot, wrap
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 POINT = np.dtype([("angle", "<u2"), ("dist", "<u2"), ("intensity", "u1")])
@@ -141,7 +141,7 @@ def find_car(last=None):
 class Engine:
     TURN, OK, PULL = 0, 1, 2
 
-    def __init__(self, front_deg):
+    def __init__(self, front_deg, home=None):
         self.lock = threading.RLock()
         self.slam = Slam()
         self.front = math.radians(front_deg)   # car front, counter-clockwise from the LiDAR's 0 mark
@@ -157,7 +157,10 @@ class Engine:
         self.dots = []
         self.id = 0
         self.png = (None, None)
-        self.ex = Explorer(self.slam, self.front)
+        self.home = home      # file with the saved floor and its stairs lines
+        self.lines = []       # [x1, y1, x2, y2]: stairs, never crossed
+        self.placed = True    # False: on a saved map, but it does not know where yet
+        self.ex = Explorer(self.slam, self.front, self.lines)
         self.outbox = []      # messages for the car
         self.page_t = 0       # when a page last asked: nobody watching = no driving alone
         self.reset()
@@ -168,6 +171,14 @@ class Engine:
             if self.ex.on:
                 self.outbox.append(self.ex.stop("地图清空了，自动探索已停"))
             self.ex.clear()
+            self.agree, self.try_t = [], 0
+            self.placed = True
+            self.lines.clear()
+            if self.home and os.path.exists(self.home):
+                with np.load(self.home) as f:
+                    self.slam.use_map(f["log"])
+                    self.lines += f["lines"].tolist()
+                self.placed = False
             self.trail = []     # [x, y, state]
             self.meters = 0.0
             self.started = None
@@ -212,6 +223,9 @@ class Engine:
                 self.car_t += max(real, 0.6)
             self.seq, self.pc_t = seq, t
             gyro = math.radians(j["heading"]) if j.get("gyro") else None
+            if not self.placed:
+                self._find_place(t, j, p, gyro)
+                return []
             ok = self.slam.update(self.car_t, p["angle"] / 100.0, p["dist"] / 1000.0, gyro, 1 / hz)
             if self.started is None:
                 self.started = t
@@ -231,9 +245,82 @@ class Engine:
             self.dots = np.round(q, 2).reshape(-1).tolist()
             return self.ex.tick(now, j, ok)
 
+    def _find_place(self, t, j, p, gyro):
+        """Saved map, car switched on somewhere: three looks in a row must agree."""
+        if j["cmd"] != "s":
+            self.agree = []
+            self.dots = []
+            return
+        if t - self.try_t < 1.0:
+            return
+        self.try_t = t
+        pose, good, second = self.slam.locate(p["angle"] / 100.0, p["dist"] / 1000.0)
+        if pose is None or good < 0.6 or good - second < 0.15:
+            self.agree = []
+            return
+        if self.agree and (math.hypot(*(pose[:2] - self.agree[-1][:2])) > 0.12 or abs(wrap(pose[2] - self.agree[-1][2])) > 0.09):
+            self.agree = []
+        self.agree.append(pose)
+        if len(self.agree) >= 3:
+            s = self.slam
+            s.pose, s.key, s.key_t = pose.copy(), pose.copy(), self.car_t
+            s.t, s.gyro, s.vel[:] = self.car_t, gyro, 0
+            s.turns, s.full, s.score, s.lost = 100, len(p), good, 0
+            self.placed = True
+
+    def add_line(self, q):
+        with self.lock:
+            if len(q) == 4 and all(abs(v) < SIZE * CELL / 2 for v in q) and math.hypot(q[2] - q[0], q[3] - q[1]) > 0.2 and len(self.lines) < 30:
+                if self.ex.on:
+                    self.outbox.append(self.ex.stop("楼梯线改了，自动探索已停"))
+                self.lines.append([round(v, 3) for v in q])
+                self._keep_lines()
+
+    def drop_line(self):
+        with self.lock:
+            if self.lines:
+                if self.ex.on:
+                    self.outbox.append(self.ex.stop("楼梯线改了，自动探索已停"))
+                self.lines.pop()
+                self._keep_lines()
+
+    def _keep_lines(self):
+        if self.home and os.path.exists(self.home):
+            with np.load(self.home) as f:
+                log = f["log"]
+            self._write_home(log)
+
+    def _write_home(self, log):
+        os.makedirs(os.path.dirname(self.home), exist_ok=True)
+        tmp = self.home + ".tmp.npz"
+        np.savez_compressed(tmp, log=log.astype(np.float16), lines=np.array(self.lines, float).reshape(-1, 4))
+        os.replace(tmp, self.home)
+
+    def save_home(self):
+        """The map as it is now becomes the saved one (the one before is kept as .old)."""
+        with self.lock:
+            if not self.home or not self.placed:
+                return False
+            if os.path.exists(self.home):
+                os.replace(self.home, self.home + ".old")
+            self._write_home(self.slam.log)
+            self.slam.base = self.slam.log.copy()
+            self.slam._refresh()
+            return True
+
+    def edge(self):
+        """Which way would drive it onto a stairs line soon: "f", "b" or both."""
+        if not self.lines or not self.placed:
+            return ""
+        x, y, h = self.slam.pose
+        way = h + self.front + math.pi / 2
+        return ("f" if self.ex.heads_for_line(x, y, way) else "") + ("b" if self.ex.heads_for_line(x, y, way + math.pi) else "")
+
     def auto(self, on, speed, now):
         with self.lock:
             if on:
+                if not self.placed or (self.lines and self.slam.base is None):   # stairs need the saved map
+                    return
                 self.page_t = now
                 self.ex.start(speed)
             elif self.ex.on:
@@ -257,7 +344,8 @@ class Engine:
                                                   (c1 - SIZE / 2) * CELL, (r1 - SIZE / 2) * CELL],
                 "cmd": s.get("cmd", "s"), "err": s.get("err", 0), "hold": s.get("hold", 1),
                 "tracking": s.get("tracking", 0), "pull": s.get("pull", 0), "restarts": self.restarts,
-                "auto": self.ex.state(),
+                "auto": self.ex.state(), "placed": self.placed, "lines": self.lines, "edge": self.edge(),
+                "home": bool(self.home and os.path.exists(self.home)),
             }
 
     def picture(self):
@@ -456,8 +544,20 @@ def make_handler(eng):
             elif self.path.startswith("/auto?"):
                 a = dict(x.split("=", 1) for x in self.path.partition("?")[2].split("&") if "=" in x)
                 speed = a.get("speed", "200")
+                if a.get("on") == "1" and a.get("stairs") != "blocked":
+                    self.send_error(400)       # the page asks for this
+                    return
                 eng.auto(a.get("on") == "1", int(speed) if speed.isdigit() else 200, time.time())
                 self._send(b"ok", "text/plain")
+            elif self.path.startswith("/line?"):
+                try:
+                    q = [float(v) for v in self.path.partition("?")[2].split(",")]
+                except ValueError:
+                    q = []
+                eng.drop_line() if self.path == "/line?drop" else eng.add_line(q)
+                self._send(b"ok", "text/plain")
+            elif self.path == "/home":
+                self._send(b"ok" if eng.save_home() else b"no", "text/plain")
             elif self.path == "/reset":
                 eng.reset()
                 self._send(b"ok", "text/plain")
@@ -475,9 +575,11 @@ def main():
     ap.add_argument("--no-record", action="store_true", help="do not keep a recording")
     ap.add_argument("--replay", help="recording to play, without .jsonl/.scans")
     ap.add_argument("--speed", type=float, default=1)
+    ap.add_argument("--home", default=os.path.join(HERE, "maps", "home.npz"), help="saved floor to start from")
+    ap.add_argument("--new", action="store_true", help="start with an empty map (another floor)")
     ap.add_argument("--open", action="store_true", help="open the page in the browser")
     a = ap.parse_args()
-    eng = Engine(a.front)
+    eng = Engine(a.front, None if a.new else a.home)
     if a.replay:
         work = threading.Thread(target=run_replay, args=(eng, a.replay, a.speed), daemon=True)
     else:

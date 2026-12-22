@@ -7,6 +7,10 @@ by itself when something is close in front. When nothing is left to discover it
 visits the corners it only saw from far away, then drives back to the start.
 
 Works on 8 cm squares (2 x 2 map cells).
+
+The LiDAR cannot see stairs going down: they look like free floor. Lines drawn
+on the map ("lines") are never crossed and kept KEEP_LINE away from; closer
+than STOP_LINE everything stops.
 """
 import heapq
 import math
@@ -20,6 +24,8 @@ N = SIZE // 2                # squares per side
 KEEP = 3                     # squares: the middle of the car stays this far from a wall (0.24 m, no squeezing between chair legs)
 SOFT = 6                     # squares: closer than this costs extra
 NEAR = 1.3                   # m: floor closer than this to the path counts as visited
+KEEP_LINE = 6                # squares from a stairs line (0.48 m)
+STOP_LINE = 0.36             # m from the car's middle: give up and stop
 D8 = [(1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0),
       (1, 1, 1.414), (1, -1, 1.414), (-1, 1, 1.414), (-1, -1, 1.414)]
 
@@ -69,9 +75,17 @@ def clusters(m):
     return out
 
 
+def line_dist(line, x, y):
+    x1, y1, x2, y2 = line
+    dx, dy = x2 - x1, y2 - y1
+    u = ((x - x1) * dx + (y - y1) * dy) / max(dx * dx + dy * dy, 1e-9)
+    u = min(1.0, max(0.0, u))
+    return math.hypot(x - x1 - u * dx, y - y1 - u * dy)
+
+
 class Explorer:
-    def __init__(self, slam, front):
-        self.slam, self.front = slam, front
+    def __init__(self, slam, front, lines):
+        self.slam, self.front, self.lines = slam, front, lines
         self.on = False
         self.msg = ""
         self.clear()
@@ -97,6 +111,7 @@ class Explorer:
         self.fails = 0
         self.first = None
         self.home_run = False
+        self.stuck = []           # when it got stuck
         self.done[:] = False
         if self.home is None:
             self.home = tuple(self.slam.pose[:2])
@@ -106,6 +121,26 @@ class Explorer:
             self.on, self.msg = False, msg
             self.path, self.goal = [], None
         return "nav off"
+
+    # ---- stairs --------------------------------------------------------------
+    def to_line(self, x, y):
+        return min((line_dist(q, x, y) for q in self.lines), default=9.0)
+
+    def heads_for_line(self, x, y, way, reach=0.7):
+        """Would driving on in direction `way` bring it to a line?"""
+        return any(self.to_line(x + d * math.cos(way), y + d * math.sin(way)) < 0.2 for d in np.arange(0, reach, 0.1)) \
+            and self.to_line(x + 0.1 * math.cos(way), y + 0.1 * math.sin(way)) < self.to_line(x, y)
+
+    def _line_squares(self, H, W):
+        core = np.zeros((H, W), bool)
+        for x1, y1, x2, y2 in self.lines:
+            n = math.hypot(x2 - x1, y2 - y1)
+            u = np.arange(-0.15, n + 0.15, 0.03) / max(n, 0.01)     # a bit past both ends
+            r = np.floor((y1 + u * (y2 - y1)) / G + N / 2).astype(int) - self.r0
+            c = np.floor((x1 + u * (x2 - x1)) / G + N / 2).astype(int) - self.c0
+            k = (r >= 0) & (c >= 0) & (r < H) & (c < W)
+            core[r[k], c[k]] = True
+        return core, grow(core, KEEP_LINE)
 
     # ---- map -> squares ------------------------------------------------------
     @staticmethod
@@ -137,8 +172,10 @@ class Explorer:
     def plan(self, t):
         wall, free, unknown = self.squares(t)
         H, W = wall.shape
+        core, nogo = self._line_squares(H, W)
+        wall |= core
         near = grow(wall, KEEP - 1)
-        ok = free & ~near
+        ok = free & ~near & ~nogo
         cost = np.ones((H, W), np.float32)
         ring = near
         for k in range(KEEP, SOFT):
@@ -152,7 +189,7 @@ class Explorer:
             return False
         # it may stand closer to something than it would ever drive: let it out
         a, b = slice(max(0, r - 3), r + 4), slice(max(0, c - 3), c + 4)
-        ok[a, b] |= ~wall[a, b] & ~unknown[a, b]
+        ok[a, b] |= ~wall[a, b] & ~unknown[a, b] & ~nogo[a, b]
         ok[r, c] = True
         ok[0] = ok[-1] = False
         ok[:, 0] = ok[:, -1] = False
@@ -163,7 +200,7 @@ class Explorer:
         sub = np.s_[self.r0:self.r0 + H, self.c0:self.c0 + W]
         edge = np.zeros_like(free)
         edge[1:-1, 1:-1] = free[1:-1, 1:-1] & (unknown[:-2, 1:-1] | unknown[2:, 1:-1] | unknown[1:-1, :-2] | unknown[1:-1, 2:])
-        edge &= ~self.done[sub] & ~grow(wall, 1)
+        edge &= ~self.done[sub] & ~grow(wall, 1) & ~nogo
         best = None
         for kind, m, least in (("new", edge, 4), ("near", reach & ~self.visited[sub] & ~self.done[sub], 14)):
             if self.home_run or (best and kind == "near"):
@@ -286,7 +323,9 @@ class Explorer:
             return []
         self.armed = True
         stand = f"nav {heading:.1f} 0 {self.speed}"
-        if not ok or s.lost:
+        if self.lines and self.to_line(x, y) < STOP_LINE:
+            return [self.stop("离楼梯太近，已停。请用手把车挪开")]
+        if not ok or s.lost or (self.lines and s.score < 0.5):   # not sure where it is: do not move
             if self.lost_t < 0:
                 self.lost_t = t
             if t - self.lost_t > 12:
@@ -297,7 +336,9 @@ class Explorer:
         if t - self.first < 1.5:
             return [stand]
         face = h + self.front + math.pi / 2         # where the car points, on the map
-        if t < self.back_until:
+        behind = face + math.pi
+        may_back = self.to_line(x + 0.35 * math.cos(behind), y + 0.35 * math.sin(behind)) > STOP_LINE + 0.1
+        if t < self.back_until and may_back:
             return [f"nav {heading:.1f} -1 {self.speed}"]
 
         # stuck? wanted to drive but did not get anywhere
@@ -307,6 +348,9 @@ class Explorer:
         still = t - p[0] > 1.4 and math.hypot(x - p[1], y - p[2]) < 0.06 and abs(wrap(h - p[3])) < 0.25
         if still:
             self.track = []
+            self.stuck = [q for q in self.stuck if t - q < 60] + [t]
+            if len(self.stuck) > 10:
+                return [self.stop("一直过不去，自动探索已停")]
             self.back_until = t + 0.45
             self.plan_t = -9.0
             self.fails += 1
@@ -316,7 +360,7 @@ class Explorer:
                 self.give_up_goal()
                 self.fails = 0
             self.msg = "前面过不去，换条路"
-            return [f"nav {heading:.1f} -1 {self.speed}"]
+            return [f"nav {heading:.1f} -1 {self.speed}"] if may_back else [stand]
 
         # arrived?
         if self.goal is not None:

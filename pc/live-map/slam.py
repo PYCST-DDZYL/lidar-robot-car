@@ -36,6 +36,8 @@ class Slam:
     def reset(self):
         self.log = np.zeros((SIZE, SIZE), np.float32)   # [row = y, col = x]
         self.field = None         # smoothed walls, what scans are fitted to
+        self.base = None          # saved map: where it knows a place, scans are fitted to it only,
+                                  # so a slip cannot redraw the map and then agree with itself
         self.pose = np.zeros(3)   # x, y, heading of the LiDAR
         self.vel = np.zeros(2)    # m/s, map frame
         self.t = None
@@ -57,7 +59,11 @@ class Slam:
         r0, r1, c0, c1 = box or (0, SIZE, 0, SIZE)
         # work on a wider window than is written back: its rim is blurred wrongly
         a, b, c, d = max(0, r0 - 10), min(SIZE, r1 + 10), max(0, c0 - 10), min(SIZE, c1 + 10)
-        w = np.clip(self.log[a:b, c:d], 0, 2.0) / 2.0
+        w = self.log[a:b, c:d]
+        if self.base is not None:
+            z = self.base[a:b, c:d]
+            w = np.where(np.abs(z) > 0.3, z, w)
+        w = np.clip(w, 0, 2.0) / 2.0
         for _ in range(2):
             w = 0.5 * w + 0.25 * np.roll(w, 1, 0) + 0.25 * np.roll(w, -1, 0)
             w = 0.5 * w + 0.25 * np.roll(w, 1, 1) + 0.25 * np.roll(w, -1, 1)
@@ -115,6 +121,66 @@ class Slam:
             if c[1] > out[1]:
                 out = c
         return out
+
+    # ---- find the place on a saved map -----------------------------------------
+    def use_map(self, log):
+        self.reset()
+        self.log = log.astype(np.float32).copy()
+        self.base = self.log.copy()
+        self._refresh()
+        self.version = 1
+
+    def locate(self, ang_deg, dist):
+        """Where on the map could this turn have been taken? Nothing known before.
+        -> (pose, quality, quality of the best different place). Car standing still."""
+        p, d = self.points(ang_deg, dist, 0.0, (0, 0))
+        k = d < 8
+        p, d = p[k], d[k]
+        if len(p) < 80:
+            return None, 0.0, 0.0
+        wall = self.log > 0.8
+        fat = wall.copy()                      # walls 3 cells wider: forgiving first look
+        for _ in range(3):
+            o = fat.copy()
+            o[1:] |= fat[:-1]
+            o[:-1] |= fat[1:]
+            o[:, 1:] |= fat[:, :-1]
+            o[:, :-1] |= fat[:, 1:]
+            fat = o
+        step = 4                               # try the free floor every 16 cm, every 5 degrees
+        free = self.log[::step, ::step] < -0.5
+        r, c = np.where(free)
+        at = (np.stack([c, r], 1) * step + 0.5 - SIZE / 2) * CELL
+        q = p[:: max(1, len(p) // 60)]
+        flat = fat.reshape(-1)
+        tops = []
+        for a in np.arange(0, 2 * math.pi, math.radians(5)):
+            w = q @ rot(a).T
+            cx = np.floor((at[:, :1] + w[None, :, 0]) / CELL).astype(np.int32) + SIZE // 2
+            cy = np.floor((at[:, 1:] + w[None, :, 1]) / CELL).astype(np.int32) + SIZE // 2
+            np.clip(cx, 0, SIZE - 1, cx)
+            np.clip(cy, 0, SIZE - 1, cy)
+            v = flat[cy * SIZE + cx].mean(1)
+            for i in np.argsort(v)[-6:]:
+                tops.append((float(v[i]), at[i, 0], at[i, 1], a))
+        tops.sort(reverse=True)
+        fit = p[:: max(1, len(p) // 220)]
+        fd = d[:: max(1, len(p) // 220)]
+        found = []
+        for v, x, y, a in tops[:60]:
+            pose, score = self._fit(np.array([x, y, a]), fit, 20)
+            if any(np.hypot(*(pose[:2] - f[1][:2])) < 0.2 and abs(wrap(pose[2] - f[1][2])) < 0.15 for f in found):
+                continue
+            # light does not go through walls: rays that would, count against it
+            w = fit @ rot(pose[2]).T
+            t = np.linspace(0.1, 0.9, 12)[None, :] * np.maximum(1 - 0.25 / np.maximum(fd, 0.3), 0)[:, None]
+            cx = np.clip(np.floor((pose[0] + w[:, :1] * t) / CELL).astype(int) + SIZE // 2, 0, SIZE - 1)
+            cy = np.clip(np.floor((pose[1] + w[:, 1:] * t) / CELL).astype(int) + SIZE // 2, 0, SIZE - 1)
+            found.append((score - 0.8 * float(wall[cy, cx].any(1).mean()), pose))
+        if not found:
+            return None, 0.0, 0.0
+        found.sort(key=lambda f: -f[0])
+        return found[0][1], found[0][0], found[1][0] if len(found) > 1 else 0.0
 
     # ---- one LiDAR turn ------------------------------------------------------
     def points(self, ang_deg, dist, rate, speed_xy, spin=0.1):
