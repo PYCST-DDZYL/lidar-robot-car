@@ -94,8 +94,10 @@ function connect(){
  ws.onclose=()=>{wsOk=false;setTimeout(connect,1000)};
  ws.onmessage=e=>{
   if(typeof e.data=='string'){let m;try{m=JSON.parse(e.data)}catch(_){return}
-   if(m.t=='st'){const wasGave=st.gaveUp;st=m;
+   if(m.t=='st'){const wasGave=st.gaveUp,wasPull=st.pull,wasUp=st.up;st=m;
     if(firstSt){$('sp').value=m.speed;$('tr').value=m.trim;setLbl();firstSt=false}
+    if(m.pull&&!wasPull)toast('车一直往'+(m.pull<0?'右':'左')+'拽，给满力也拉不直：先看万向轮有没有卡住，再看'+(m.pull<0?'右':'左')+'轮');
+    if(m.rst=='brownout'&&(wasUp===undefined?m.up<30:m.up<wasUp))toast('刚才电压太低，车自己重启了：该换电池了');
     if(m.gaveUp&&!wasGave)toast('偏差超过 25°，这一下先不修了；松开再按会重新锁定');
     if((m.lidar||m.gyro)&&m.tracking&&(m.cmd=='f'||m.cmd=='b'))errHist.push([performance.now(),m.err,m.hold]);}
    if(m.t=='cal'&&tstT){toast('自动测试 '+(m.i+1)+' / '+m.n);if(m.i+1>=m.n)endTest('测试完成')}

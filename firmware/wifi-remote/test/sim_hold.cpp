@@ -287,6 +287,17 @@ int main() {
   }
   GYRO = false;
 
+  // the page is told when full correction does not bring the car back
+  {
+    DriveHold h; h.gyroGains(); h.setCommand('f', 0, true);
+    float t = 0, hd = 0;
+    for (int k = 0; k < 100; k++) { t += 0.02f; hd -= 0.3f; h.onHeading(hd, true, t); }  // dragged right, 15 deg/s
+    expect(h.pull == -1, "dragged right at full correction: reported");
+    h.setCommand('s', hd, true); expect(h.pull == 0, "cleared by the next command");
+    h.setCommand('f', hd, true); float start = hd;
+    for (int k = 0; k < 100; k++) { t += 0.02f; hd = start + (k < 10 ? k * 1.0f : fmaxf(0, 10 - (k - 10) * 0.5f)); h.onHeading(hd, true, t); }
+    expect(h.pull == 0, "a short kick that comes back is not reported");
+  }
   // the self-test runs every step once, ends by itself, never restarts on a
   // late keep-alive, and stops without keep-alives
   {

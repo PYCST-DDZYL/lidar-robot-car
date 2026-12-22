@@ -63,6 +63,8 @@ class DriveHold {
 
   bool holdOn = true;      // on from boot; the page switch turns it off for comparisons
   bool gaveUp = false;     // the current move went past giveUpDeg; cleared by the next move
+  int pull = 0;            // full correction for 0.6 s and still not coming back:
+                           // -1 = something drags the car right, +1 = left; cleared by the next command
   float learned[2] = {0, 0};  // motor difference, share of speed: [0] forward, [1] backward
   bool learnedChanged = false;  // main.cpp saves it and clears this
   char cmd = 's';          // f b l r s, arcs q e z c
@@ -80,7 +82,7 @@ class DriveHold {
   // New command from the user. heading = latest heading estimate, speed = PWM.
   void setCommand(char c, float heading, bool headingOk, int speed = 150) {
     bool corner = c == 'q' || c == 'e' || c == 'z' || c == 'c';
-    if (c != cmd) learn();
+    if (c != cmd) { learn(); pull = 0; satT = -1; }
     spd = speed > 0 ? speed : 150;
     if (corner && c != cmd) {
       diag = headingOk;
@@ -170,6 +172,13 @@ class DriveHold {
     if (!((v > lim && step > 0) || (v < -lim && step < 0))) integ += step;
     integ = clampTo(integ, maxI < lim ? maxI : lim);
     u = clampTo(kp * err + kd * rate + integ, lim);
+    // at the limit: is it helping? (caster stuck, wheel slipping, weak battery)
+    if (fabsf(u) < lim - 0.5f || fabsf(err) < 4) satT = -1;
+    else if (satT < 0) { satT = t; satErr = fabsf(err); }
+    else if (t - satT > 0.6f) {
+      if (fabsf(err) > satErr - 3) pull = err < 0 ? -1 : 1;
+      satT = t; satErr = fabsf(err);
+    }
   }
 
   // The car moved ds metres (LiDAR, since the last call): add the sideways part.
@@ -264,6 +273,7 @@ class DriveHold {
 
  private:
   float lastErr = 0, lastT = -1, integ = 0, lockT = 0, lastHeading = 0;
+  float satT = -1, satErr = 0;                 // since when u is at its limit, error then
   float yawRate = 0, rateT = -1, pressT = -1;  // deg/s, from successive headings
   bool waitStill = false, cleanStart = true;
   int spd = 150;
