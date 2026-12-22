@@ -22,6 +22,11 @@
 // toward the rear-left means pointing the nose front-right) and then drives
 // straight forward / backward on that new heading, steered like f/b. Without
 // a heading they fall back to an arc (inner wheel stopped).
+//
+// Nav 'n' (the PC drives, pc/live-map): "face this heading and drive". The PC
+// only says where to point, a few times a second; the car turns there on the
+// spot when it is far off and steers to it while driving. So WiFi delays do
+// not matter, and when something drags the car round it simply turns back.
 #pragma once
 #include <math.h>
 #include <stdlib.h>
@@ -78,6 +83,29 @@ class DriveHold {
   bool diagGo = false;     // corner move: false = spinning to target, true = driving
   float diagDeg = 45;      // how far a corner turns
   float diagTol = 6;       // spin until this close, deg
+
+  int navMode = 0;         // nav: 1 forward, -1 backward, 0 only turn
+  bool navSpin = false;    // nav: turning on the spot
+  bool blocked = false;    // nav: something close in front (main.cpp): forward waits
+  float navCoast = 0.08f;  // s: how long a spin runs on after the wheels stop
+
+  // Nav order from the PC: heading to face (same zero as onHeading), mode, speed.
+  void setNav(float to, int mode, float heading, int speed) {
+    if (cmd != 'n') {
+      learn(); pull = 0; satT = -1; diag = false; tracking = false; waitStill = false;
+      cmd = 'n'; navSpin = false; navMode = 2;  // 2: none yet, so the mode below counts as new
+      target = to; u = 0;
+    }
+    spd = speed;
+    lastErr = wrap(lastErr + wrap(target - to));  // a new target is not a turn of the car
+    target = to;
+    err = wrap(heading - target);
+    if (mode != navMode) {
+      navMode = mode; lastT = -1; satT = -1;
+      if (mode) seed(mode > 0 ? 0 : 1);
+      if (fabsf(err) > (mode ? 20 : 8)) navSpin = true;
+    }
+  }
 
   // New command from the user. heading = latest heading estimate, speed = PWM.
   void setCommand(char c, float heading, bool headingOk, int speed = 150) {
@@ -139,6 +167,19 @@ class DriveHold {
         seed(dirOf(cmd));
       }
       steer(t);
+      return;
+    }
+    if (cmd == 'n') {
+      if (!ok) { u = 0; navSpin = false; return; }
+      err = wrap(heading - target);
+      if (navSpin) {  // stop early: it turns on for a moment
+        if (fabsf(err) < 5 || err * (err + yawRate * navCoast) <= 0) {
+          navSpin = false; lastT = -1; lastErr = err;
+          if (navMode) seed(navMode > 0 ? 0 : 1);
+        }
+      } else if (fabsf(err) > (navMode ? 30 : 8) && fabsf(yawRate) < 60) navSpin = true;
+      if (navSpin || !navMode || (blocked && navMode > 0)) { u = 0; lastT = -1; }
+      else steer(t);
       return;
     }
     if (!(cmd == 'f' || cmd == 'b')) return;
@@ -232,6 +273,11 @@ class DriveHold {
     if (diag) {
       if (!diagGo) return err < 0 ? Wheels{-t, t} : Wheels{t, -t};  // err < 0: target is to the left
       m = (cmd == 'q' || cmd == 'e') ? 'f' : 'b';
+    }
+    if (cmd == 'n') {
+      if (navSpin) return err < 0 ? Wheels{-t, t} : Wheels{t, -t};
+      if (navMode == 0 || (navMode > 0 && blocked)) return {0, 0};
+      m = navMode > 0 ? 'f' : 'b';
     }
     switch (m) {
       case 'f': case 'b': {

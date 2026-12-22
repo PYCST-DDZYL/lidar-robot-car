@@ -55,6 +55,12 @@ ScanMatcher sm;
 DriveHold hold;
 Gyro gyro;  // MPU6050 on GPIO5/6: if present it steers keep-straight (faster, needs no walls)
 SelfTest selfTest;
+// The PC drives (see hold.h, nav). Only after "nav on"; any button on any page
+// ends it, and it stays off until the next "nav on".
+bool navOn = false;
+float frontDist = 9;               // m, nearest thing straight ahead of the LiDAR
+const int FRONT_AT = 270;          // LiDAR angle (clockwise) that points to the car's front
+const float FRONT_STOP = 0.30f, FRONT_HALF = 0.13f;  // m: stop this close; half the width looked at
 float headingNow() { return gyro.present ? gyro.heading : sm.heading; }
 bool headingOk() { return gyro.present || sm.ok; }
 unsigned long lastScanMs = 0;  // when the last LiDAR turn arrived
@@ -114,6 +120,7 @@ uint32_t brownouts = 0;
 // One drive command from a button / key: d = f b l r s, s = speed (0 = keep).
 void command(char d, int s, const char *from) {
   selfTest.stop();  // any button ends a running self-test
+  if (strcmp(from, "timeout")) navOn = false;  // a person took over
   if (!d || !strchr("fblrsqezc", d)) { d = 's'; s = 0; }  // unknown: stop, keep speed
   if (s > 0) speed = constrain(s, MIN_PWM, MAX_PWM);
   if (d != hold.cmd) Serial.printf("cmd %c speed %d hold %d from %s\n", d, speed, hold.holdOn, from);
@@ -123,14 +130,15 @@ void command(char d, int s, const char *from) {
 }
 
 void sendStatus() {
-  char j[600];
+  char j[700];
   bool lidarOn = millis() - lastScanMs < 1000;
   snprintf(j, sizeof j,
            "{\"t\":\"st\",\"hold\":%d,\"gaveUp\":%d,\"cmd\":\"%c\",\"tracking\":%d,\"err\":%.2f,\"lat\":%.3f,"
            "\"heading\":%.2f,\"u\":%.1f,\"ok\":%d,\"lidar\":%d,\"rms\":%.3f,\"ms\":%.1f,"
-           "\"speed\":%d,\"trim\":%d,\"lf\":%.3f,\"lb\":%.3f,\"pin\":%d,\"gyro\":%d,\"lidarHeading\":%.2f,\"rst\":\"%s\",\"bo\":%u,\"up\":%lu,\"gb\":%.2f,\"rz\":%u,\"gs\":%.2f,\"L\":%d,\"R\":%d,\"test\":%d,\"pull\":%d}",
+           "\"speed\":%d,\"trim\":%d,\"lf\":%.3f,\"lb\":%.3f,\"pin\":%d,\"gyro\":%d,\"lidarHeading\":%.2f,\"rst\":\"%s\",\"bo\":%u,\"up\":%lu,\"gb\":%.2f,\"rz\":%u,\"gs\":%.2f,\"L\":%d,\"R\":%d,\"test\":%d,\"pull\":%d,\"nav\":%d,\"front\":%.2f,\"spin\":%d}",
            hold.holdOn, hold.gaveUp, hold.cmd, hold.tracking, hold.err, hold.lateral, headingNow(), hold.u, sm.ok, lidarOn,
-           sm.rms, sm.matchMs, speed, trim, hold.learned[0], hold.learned[1], lidarRx, gyro.present, sm.heading, resetName, brownouts, millis() / 1000, gyro.bias, gyro.rezeros, gyro.spread, outL, outR, selfTest.running, hold.pull);
+           sm.rms, sm.matchMs, speed, trim, hold.learned[0], hold.learned[1], lidarRx, gyro.present, sm.heading, resetName, brownouts, millis() / 1000, gyro.bias, gyro.rezeros, gyro.spread, outL, outR, selfTest.running, hold.pull, navOn,
+           frontDist, hold.navSpin);
   ws.broadcastTXT(j);
 }
 
@@ -237,6 +245,15 @@ void onTurn() {
   static uint16_t ang[Ld19::MAX_PTS], dst[Ld19::MAX_PTS];
   int n = lidar.scanCount();
   for (int i = 0; i < n; i++) { ang[i] = lidar.scan()[i].angle; dst[i] = lidar.scan()[i].dist; }
+  float d1 = 9, d2 = 9;  // two nearest points ahead: a single one may be noise
+  for (int i = 0; i < n; i++) {
+    if (dst[i] < 120 || dst[i] > 3000) continue;
+    float a = (ang[i] * 0.01f - FRONT_AT) * 0.0174533f, d = dst[i] * 0.001f, ahead = d * cosf(a);
+    if (ahead < 0.05f || fabsf(d * sinf(a)) > FRONT_HALF) continue;
+    if (ahead < d1) { d2 = d1; d1 = ahead; } else if (ahead < d2) d2 = ahead;
+  }
+  frontDist = d2;
+  hold.blocked = frontDist < (hold.blocked ? FRONT_STOP + 0.04f : FRONT_STOP);
   unsigned long t0 = micros();
   sm.update(ang, dst, n);
   sm.matchMs = (micros() - t0) / 1000.0f;
@@ -451,8 +468,16 @@ void setup() {
       char msg[40];
       size_t n = len < sizeof msg - 1 ? len : sizeof msg - 1;
       memcpy(msg, data, n); msg[n] = 0;
-      char c; int v; char name[12]; float fv = NAN;
+      char c; int v; char name[12]; float fv = NAN; int sp;
       if (sscanf(msg, "cmd %c %d", &c, &v) == 2) command(c, v, "ws");
+      else if (!strcmp(msg, "nav on")) { if (gyro.present && !selfTest.running) { command('s', 0, "nav"); navOn = true; } }
+      else if (!strcmp(msg, "nav off")) command('s', 0, "nav");
+      else if (navOn && sscanf(msg, "nav %f %d %d", &fv, &v, &sp) == 3) {
+        speed = constrain(sp, MIN_PWM, MAX_PWM);
+        hold.setNav(fv, constrain(v, -1, 1), gyro.heading, speed);
+        lastCmd = millis();
+        applyDrive();
+      }
       else if (!strcmp(msg, "selftest start")) { if (hold.cmd == 's') selfTest.start(millis()); }
       else if (!strcmp(msg, "selftest")) selfTest.keepAlive(millis());
       else if (sscanf(msg, "tune %11s %f", name, &fv) >= 1) handleTune(name, fv);
@@ -501,6 +526,7 @@ void loop() {
   if (millis() - lastCmd > 400 && hold.cmd != 's') command('s', 0, "timeout");
   gyro.update(hold.cmd == 's' && targetL == 0 && targetR == 0, sm.ok && millis() - lastScanMs < 300, sm.heading);
   runSelfTest();
+  if (hold.cmd == 'n' && millis() - lastScanMs > 300) hold.blocked = true;  // blind: do not drive forward
   if (gyro.present) {  // steer from the gyro at 50 Hz
     static unsigned long lastG = 0;
     if (millis() - lastG >= 20) {

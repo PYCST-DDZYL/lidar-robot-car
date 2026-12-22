@@ -287,6 +287,32 @@ int main() {
   }
   GYRO = false;
 
+  // nav: the PC says where to point; turn there, then drive there, with real
+  // lag, and even while something drags the car right
+  for (double drag : {0.0, -0.9}) {
+    DriveHold h; h.gyroGains();
+    double psi = 0, vl = 0, vr = 0, x = 0, y = 0, worst = 0;
+    int spins = 0; bool was = false;
+    for (int k = 0; k < 500; k++) {  // 5 s at 100 Hz
+      double hd = psi * 180 / M_PI;
+      if (k % 10 == 0) h.setNav(90, 1, hd, 200);
+      if (k % 2 == 0) h.onHeading(hd, true, k * 0.01f);
+      if (h.navSpin && !was) spins++;
+      was = h.navSpin;
+      Wheels w = h.wheels(200, 0);
+      vl += (wheel(w.left, 1.0) - vl) * 0.01 / 0.2; vr += (wheel(w.right, 0.85) - vr) * 0.01 / 0.2;
+      psi += ((vr - vl) / 0.13 + (h.navSpin ? 0 : drag)) * 0.01;
+      x += (vl + vr) / 2 * cos(psi) * 0.01; y += (vl + vr) / 2 * sin(psi) * 0.01;
+      if (k > 250) worst = fmax(worst, fabs(psi * 180 / M_PI - 90));
+    }
+    printf("nav: turn 90 and drive, drag %.1f: worst %.1f deg off after 2.5 s, went %.2f m that way, %.2f m sideways, %d spins\n", drag, worst, y, x, spins);
+    expect(worst < 6 && y > 0.6 && fabs(x) < 0.25, "nav: ends up driving the ordered way");
+    h.blocked = true; h.onHeading(psi * 180 / M_PI, true, 5.0f);
+    Wheels w = h.wheels(200, 0); expect(w.left == 0 && w.right == 0, "nav: waits when something is in front");
+    h.setNav(90, -1, psi * 180 / M_PI, 200); h.onHeading(psi * 180 / M_PI, true, 5.02f);
+    w = h.wheels(200, 0); expect(w.left < 0 && w.right < 0, "nav: may still back away");
+    h.setCommand('s', 0, true); w = h.wheels(200, 0); expect(w.left == 0 && w.right == 0, "nav: stop stops");
+  }
   // the page is told when full correction does not bring the car back
   {
     DriveHold h; h.gyroGains(); h.setCommand('f', 0, true);
