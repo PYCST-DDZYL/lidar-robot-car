@@ -441,9 +441,16 @@ def main():
         work = threading.Thread(target=run_replay, args=(eng, a.replay, a.speed), daemon=True)
     else:
         work = threading.Thread(target=run_car, args=(eng, a.host, not a.no_record), daemon=True)
+    ThreadingHTTPServer.allow_reuse_address = os.name != "nt"  # Windows would let two copies share the port
+    ThreadingHTTPServer.daemon_threads = True
+    try:
+        srv = ThreadingHTTPServer(("0.0.0.0", a.port), make_handler(eng))
+    except OSError:
+        print(f"Port {a.port} is taken: the live map is probably running already.", flush=True)
+        if a.open:
+            webbrowser.open(f"http://localhost:{a.port}")
+        return
     work.start()
-    srv = ThreadingHTTPServer(("0.0.0.0", a.port), make_handler(eng))
-    srv.daemon_threads = True
     print(f"Open  http://localhost:{a.port}  here, or  http://{my_ip()}:{a.port}  on the phone (same WiFi)", flush=True)
     if a.open:
         webbrowser.open(f"http://localhost:{a.port}")
