@@ -34,7 +34,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 #fc{font-size:62px;font-weight:700;line-height:1.05;font-variant-numeric:tabular-nums;letter-spacing:1px}#fs{font-size:20px;color:#cbd5e1;font-variant-numeric:tabular-nums}#fm{font-size:16px;color:#6ee7b7;margin-top:2px}
 #fx{position:fixed;left:50%;transform:translateX(-50%);bottom:max(22px,env(safe-area-inset-bottom));width:min(320px,80%);height:78px;border-radius:22px;border:2px solid #fca5a5;background:#b91c1c;font-size:28px;font-weight:700}
 #fx.end{background:#1e3a8a;border-color:#60a5fa;font-size:20px;height:58px}
-#cnt{position:fixed;inset:0;z-index:9;align-items:center;justify-content:center;font-size:190px;font-weight:800;background:rgba(10,14,21,.82)}
+#cnt{position:fixed;inset:0;z-index:9;align-items:center;justify-content:center;font-size:190px;font-weight:800;background:#0a0e15}
 </style></head><body>
 <canvas id="cv"></canvas>
 <div id="top" class="box"><div><span id="link"></span><b id="ttl">连接中…</b></div><div id="sub"></div>
@@ -71,7 +71,7 @@ const LS=localStorage;
 async function poll(){
  try{
   const r=await fetch('/state?since='+trail.length+'&id='+id),j=await r.json();fails=0;
-  if(j.id!=id||j.since==0){trail=[];id=j.id}
+  if(j.id!=id||j.since==0){if(j.id!=id){img=null;snap=true}trail=[];id=j.id}
   trail.splice(j.since);trail.push(...j.trail);
   const p=S;S=j;
   if(p&&j.restarts>p.restarts)toast('电压太低，车自己重启了：该换电池了');
@@ -114,13 +114,17 @@ addEventListener('keyup',e=>{if(KEYS[e.code]){held.delete(e.code);drive()}});
 const letGo=()=>{if(held.size)halt()};addEventListener('blur',letGo);document.addEventListener('visibilitychange',()=>{if(document.hidden)letGo()});
 $('spd').value=LS.mapSpeed||200;$('spv').textContent=$('spd').value;$('spd').oninput=e=>{$('spv').textContent=e.target.value;LS.mapSpeed=e.target.value};
 // ---------- buttons ----------
-$('auto').onclick=()=>{if(S&&S.auto.on)return halt();if(!S||S.link!='已连上'||!S.lidar)return toast('先打开车的电池，等左上角显示「正在画」');const n=S.stairs;$('gz').style.display=S.home?'':'none';if(!S.placed)return toast('还在认位置，车放平别动');if(n&&!S.home)return toast('先在「楼梯线」里把这张图存成家里的地图');$('c2t').innerHTML=n?'<b>图上的红线就是楼梯，</b>位置对，而且所有往下的楼梯都画了线。车在图上的位置也对。':'<b>这一层没有往下的楼梯。</b>有的话先点「楼梯线」画上。';$('c1').checked=$('c2').checked=false;chk();$('ask').style.display='block'};
+$('auto').onclick=()=>{if(S&&S.auto.on)return halt();if(!S||S.link!='已连上'||!S.lidar)return toast('先打开车的电池，等左上角显示「正在画」');const n=S.stairs;$('gz').style.display=S.home?'':'none';$('gz').textContent=S.tour?'从零扫描（按排好的路线）':'从零扫描（拍视频用）';if(!S.placed)return toast('还在认位置，车放平别动');if(n&&!S.home)return toast('先在「楼梯线」里把这张图存成家里的地图');$('c2t').innerHTML=n?'<b>图上的红线就是楼梯，</b>位置对，而且所有往下的楼梯都画了线。车在图上的位置也对。':'<b>这一层没有往下的楼梯。</b>有的话先点「楼梯线」画上。';$('c1').checked=$('c2').checked=false;chk();$('ask').style.display='block'};
 const chk=()=>$('go').disabled=$('gz').disabled=!($('c1').checked&&$('c2').checked);$('c1').onchange=$('c2').onchange=chk;
 // from nothing: counts down on screen (easy to line up videos with), then the big plain picture for filming
 let film=false;const setFilm=v=>{film=v;document.body.classList.toggle('film',v)};
 $('gz').onclick=async()=>{$('ask').style.display='none';const c=$('cnt');c.style.display='flex';let go=true;c.onclick=()=>{go=false};
  for(const k of [3,2,1]){c.textContent=k;for(let i=0;i<20&&go;i++)await new Promise(r=>setTimeout(r,50))}
- c.style.display='none';if(!go)return toast('取消了',1);view(false,true);setFilm(true);await post('/auto?on=1&stairs=blocked&fresh=1&speed='+$('spd').value)};
+ if(!go){c.style.display='none';return toast('取消了',1)}
+ // the old map must not flash up: stay black until the empty one is there
+ c.textContent='';const was=id;view(false,true);setFilm(true);await post('/auto?on=1&stairs=blocked&fresh=1&tour='+(S.tour?1:0)+'&speed='+$('spd').value);
+ for(let i=0;i<40&&(!S||!S.fresh||id==was||mapV.split('.')[0]!=id);i++)await new Promise(r=>setTimeout(r,50));
+ c.style.display='none';if(S&&!S.fresh){setFilm(false);toast('没有开始：车还没认好位置，等一下再按')}};
 $('fx').onclick=()=>{if(S&&S.auto.on)halt();else setFilm(false)};
 $('no').onclick=()=>$('ask').style.display='none';
 $('go').onclick=()=>{$('ask').style.display='none';post('/auto?on=1&stairs=blocked&speed='+$('spd').value)};
@@ -159,7 +163,7 @@ function paint(q,P,k,live){
   while(i<trail.length&&trail[i][2]==c){const a=trail[i-1],b=trail[i];Math.hypot(a[0]-b[0],a[1]-b[1])<.6?q.lineTo(...P(b[0],b[1])):q.moveTo(...P(b[0],b[1]));i++}
   q.strokeStyle=COL[c];q.lineWidth=Math.max(c==2?4:2,k*(c==2?.05:c?.032:.02));q.stroke()}
  if(trail.length){const[x,y]=P(trail[0][0],trail[0][1]);q.beginPath();q.arc(x,y,Math.max(5,k*.06),0,7);q.fillStyle='#0a0e15';q.fill();q.lineWidth=3;q.strokeStyle='#fff';q.stroke()}
- const ln=(a,b,c,d)=>{const p=P(a,b),r=P(c,d);q.beginPath();q.moveTo(...p);q.lineTo(...r);q.lineWidth=Math.max(5,k*.09);q.strokeStyle='#ef4444';q.stroke();q.lineWidth=Math.max(1.5,k*.025);q.strokeStyle='#fff';q.setLineDash([k*.08+3,k*.08+3]);q.stroke();q.setLineDash([]);q.font='600 '+Math.max(12,Math.min(26,k*.2))+'px system-ui';q.fillStyle='#fecaca';q.fillText('楼梯',(p[0]+r[0])/2+8,(p[1]+r[1])/2-8)};
+ const ln=(a,b,c,d)=>{const p=P(a,b),r=P(c,d);q.beginPath();q.moveTo(...p);q.lineTo(...r);q.lineWidth=Math.max(5,k*.09);q.strokeStyle='#ef4444';q.stroke();q.lineWidth=Math.max(1.5,k*.025);q.strokeStyle='#fff';q.setLineDash([k*.08+3,k*.08+3]);q.stroke();q.setLineDash([]);q.font='600 '+Math.max(12,Math.min(26,k*.2))+'px system-ui';q.fillStyle='#fecaca';q.fillText('别过去',(p[0]+r[0])/2+8,(p[1]+r[1])/2-8)};
  if(S)S.lines.forEach(l=>ln(...l));if(live&&draw&&draw.a)ln(...draw.a,...draw.b);
  if(live&&S&&S.auto.path.length>1){q.setLineDash([k*.06,k*.09]);q.beginPath();S.auto.path.forEach((p,i)=>q[i?'lineTo':'moveTo'](...P(p[0],p[1])));q.strokeStyle='#34d399';q.lineWidth=Math.max(2,k*.03);q.stroke();q.setLineDash([]);const e=S.auto.path[S.auto.path.length-1],[a,b]=P(e[0],e[1]);q.beginPath();q.arc(a,b,Math.max(6,k*.08),0,7);q.stroke()}
  if(S&&S.map&&S.placed){const[x,y]=P(S.pose[0],S.pose[1]);q.save();q.translate(x,y);q.rotate(Math.PI/2-S.pose[2]);const u=Math.max(k,55),w=.15*u,l=.21*u;
