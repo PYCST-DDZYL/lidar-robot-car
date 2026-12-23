@@ -18,6 +18,8 @@
 // hold.h steers the wheels back to the heading locked when a straight move
 // started. With the MPU6050 (SDA GPIO5, SCL GPIO6) the gyro gives the heading. Only private (LAN) addresses may use the HTTP or WebSocket server.
 #include <Arduino.h>
+#include <esp_timer.h>
+#include <lwip/sockets.h>
 #include <WebSocketsServer.h>
 #include "lidar.h"
 #include "scanmatch.h"
@@ -46,7 +48,42 @@ int speed = 200;                                 // MIN_PWM..MAX_PWM; under ~180
 int trim = 0;                                    // <0 slows left, >0 slows right
 unsigned long lastCmd = 0;
 WebServer server(80);
-WebSocketsServer ws(81);
+// Never waits for a slow client. The library's broadcast writes until the data
+// is gone, up to 10 s when a phone has gone to sleep, and the wheels, the stop
+// button and the timeout all stand still meanwhile (measured 2026-12-22: 1-3 s,
+// once 8 s while driving). So: only clients with room for a whole message get
+// it, the others miss that one, and who takes nothing for 3 s is dropped.
+class NoWaitServer : public WebSocketsServer {
+ public:
+  using WebSocketsServer::WebSocketsServer;
+  uint32_t skipped = 0, dropped = 0;
+  void cast(bool text, const uint8_t *data, size_t len) {
+    for (uint8_t i = 0; i < WEBSOCKETS_SERVER_CLIENT_MAX; i++) {
+      WSclient_t *c = &_clients[i];
+      if (c->status != WSC_CONNECTED || !c->tcp) continue;
+      if (room(c->tcp->fd())) {
+        lastOk[i] = millis();
+        if (text) sendTXT(i, data, len); else sendBIN(i, data, len);
+      } else {
+        skipped++;
+        if (millis() - lastOk[i] > 3000) { dropped++; clientDisconnect(c); }
+      }
+    }
+  }
+  void fresh(uint8_t i) { if (i < WEBSOCKETS_SERVER_CLIENT_MAX) lastOk[i] = millis(); }
+
+ private:
+  uint32_t lastOk[WEBSOCKETS_SERVER_CLIENT_MAX] = {0};
+  // lwIP calls a socket writable from 2873 free bytes on; a turn is ~2500.
+  static bool room(int fd) {
+    if (fd < 0) return false;
+    fd_set w; FD_ZERO(&w); FD_SET(fd, &w);
+    struct timeval none = {0, 0};
+    return select(fd + 1, NULL, &w, NULL, &none) > 0 && FD_ISSET(fd, &w);
+  }
+};
+NoWaitServer ws(81);
+void castText(const char *j) { ws.cast(true, (const uint8_t *)j, strlen(j)); }
 Preferences prefs;
 Ld19 lidar;
 const int lidarRx = 18;            // D500 Tx, fixed (no pin search), 230400 baud
@@ -92,7 +129,8 @@ void stopAll() { drive(0, 0); }
 // Wheels ramp toward the target instead of jumping: a full-power start pulls
 // the battery down so far that the 5V for the ESP32 and LiDAR sags (seen as
 // LiDAR dropouts and brownout resets). Stops and reversals are immediate.
-int targetL = 0, targetR = 0, outL = 0, outR = 0;
+int targetL = 0, targetR = 0;
+volatile int outL = 0, outR = 0;   // also set by wheelGuard
 const int RAMP_STEP = 10;  // PWM per 10 ms: 120 -> 255 in ~140 ms
 int rampTo(int out, int target) {
   if (target == 0 || (out > 0) != (target > 0)) return target == 0 ? 0 : (target > 0 ? MIN_PWM : -MIN_PWM);
@@ -113,6 +151,25 @@ void applyDrive() {
   if (w.left == 0 && w.right == 0) { outL = outR = 0; drive(0, 0); }  // stop at once
 }
 
+// Last line of defence: a timer of its own looks 20 times a second whether the
+// main loop still runs. If it has been stuck for 0.3 s the wheels are switched
+// off, whatever it is waiting for; they start again gently when it is back.
+volatile unsigned long loopBeat = 0;
+volatile uint32_t loopStuck = 0;     // how often that happened
+volatile uint32_t loopWorst = 0;     // ms, longest pause of the main loop
+void wheelGuard(void *) {
+  if (!loopBeat || millis() - loopBeat < 300 || (!outL && !outR)) return;
+  outL = outR = 0;
+  analogWrite(IN1, 0); analogWrite(IN2, 0); analogWrite(IN3, 0); analogWrite(IN4, 0);
+  loopStuck = loopStuck + 1;
+}
+void startWheelGuard() {
+  esp_timer_create_args_t a = {};
+  a.callback = wheelGuard; a.name = "wheels";
+  esp_timer_handle_t h;
+  if (esp_timer_create(&a, &h) == ESP_OK) esp_timer_start_periodic(h, 50000);
+}
+
 // Why the chip last restarted; brownouts are counted across restarts.
 const char *resetName = "?";
 uint32_t brownouts = 0;
@@ -130,16 +187,17 @@ void command(char d, int s, const char *from) {
 }
 
 void sendStatus() {
-  char j[700];
+  char j[800];
   bool lidarOn = millis() - lastScanMs < 1000;
   snprintf(j, sizeof j,
            "{\"t\":\"st\",\"hold\":%d,\"gaveUp\":%d,\"cmd\":\"%c\",\"tracking\":%d,\"err\":%.2f,\"lat\":%.3f,"
            "\"heading\":%.2f,\"u\":%.1f,\"ok\":%d,\"lidar\":%d,\"rms\":%.3f,\"ms\":%.1f,"
-           "\"speed\":%d,\"trim\":%d,\"lf\":%.3f,\"lb\":%.3f,\"pin\":%d,\"gyro\":%d,\"lidarHeading\":%.2f,\"rst\":\"%s\",\"bo\":%u,\"up\":%lu,\"gb\":%.2f,\"rz\":%u,\"gs\":%.2f,\"L\":%d,\"R\":%d,\"test\":%d,\"pull\":%d,\"nav\":%d,\"front\":%.2f,\"spin\":%d}",
+           "\"speed\":%d,\"trim\":%d,\"lf\":%.3f,\"lb\":%.3f,\"pin\":%d,\"gyro\":%d,\"lidarHeading\":%.2f,\"rst\":\"%s\",\"bo\":%u,\"up\":%lu,\"gb\":%.2f,\"rz\":%u,\"gs\":%.2f,\"L\":%d,\"R\":%d,\"test\":%d,\"pull\":%d,\"nav\":%d,\"front\":%.2f,\"spin\":%d,\"stuck\":%lu,\"worst\":%lu,\"skip\":%lu,\"drop\":%lu,\"cl\":%d}",
            hold.holdOn, hold.gaveUp, hold.cmd, hold.tracking, hold.err, hold.lateral, headingNow(), hold.u, sm.ok, lidarOn,
            sm.rms, sm.matchMs, speed, trim, hold.learned[0], hold.learned[1], lidarRx, gyro.present, sm.heading, resetName, brownouts, millis() / 1000, gyro.bias, gyro.rezeros, gyro.spread, outL, outR, selfTest.running, hold.pull, navOn,
-           frontDist, hold.navSpin);
-  ws.broadcastTXT(j);
+           frontDist, hold.navSpin, (unsigned long)loopStuck, (unsigned long)loopWorst,
+           (unsigned long)ws.skipped, (unsigned long)ws.dropped, ws.connectedClients());
+  castText(j);
 }
 
 // Keep-straight values that can be changed over WiFi ("tune kp 3.5"), kept in
@@ -168,7 +226,7 @@ void sendTunes() {
   char j[160];
   snprintf(j, sizeof j, "{\"t\":\"tune\",\"kp\":%.2f,\"ki\":%.2f,\"kd\":%.2f,\"floor\":%d,\"brake\":%.2f}",
            hold.kp, hold.ki, hold.kd, hold.minPwm, hold.brakeGain);
-  ws.broadcastTXT(j);
+  castText(j);
   Serial.println(j);
 }
 void handleTune(const char *name, float v) {
@@ -203,7 +261,7 @@ void runSelfTest() {
       snprintf(j, sizeof j, "{\"t\":\"cal\",\"i\":%d,\"n\":%d,\"L\":%d,\"R\":%d,\"rate\":%.2f,\"dist\":%.3f,\"gturn\":%.1f,\"lturn\":%.1f}",
                selfTest.rep.i, SelfTest::STEPS, selfTest.rep.l, selfTest.rep.r, selfTest.rep.rate, selfTest.rep.dist,
                selfTest.rep.gTurn, selfTest.rep.lTurn);
-      ws.broadcastTXT(j);
+      castText(j);
       Serial.println(j);
     }
   }
@@ -235,7 +293,16 @@ void handleTrim() {
 void sendScan() {
   static uint8_t msg[LIDAR_MSG_MAX];
   static uint16_t seq = 0;
-  ws.broadcastBIN(msg, packScan(lidar, ++seq, msg));
+  size_t len = packScan(lidar, ++seq, msg);
+  if (len <= 2860) { ws.cast(false, msg, len); return; }
+  // more points than fit without waiting: leave out every 8th
+  static uint8_t small[2860];
+  uint16_t n = msg[8] | msg[9] << 8, k = 0;
+  memcpy(small, msg, 10);
+  for (uint16_t i = 0; i < n && 10u + (k + 1) * 5u <= sizeof small; i++)
+    if (i % 8 != 7) { memcpy(small + 10 + k * 5, msg + 10 + i * 5, 5); k++; }
+  small[8] = k & 255; small[9] = k >> 8;
+  ws.cast(false, small, 10 + k * 5);
 }
 
 // A full LiDAR turn arrived: send it, update heading, steer, report.
@@ -455,9 +522,11 @@ void setup() {
   server.on("/bench", handleBench);
   server.begin();
   ws.begin();
+  startWheelGuard();
   // Text messages from the page: "cmd <f|b|l|r|s|q|e|z|c> <speed>", "hold <0|1>".
   ws.onEvent([](uint8_t num, WStype_t type, uint8_t *data, size_t len) {
     if (type == WStype_CONNECTED) {
+      ws.fresh(num);
       IPAddress ip = ws.remoteIP(num);
       if (!isLocal(ip)) { Serial.printf("ws refused %s\n", ip.toString().c_str()); ws.disconnect(num); return; }
       Serial.printf("ws client %u connected from %s\n", num, ip.toString().c_str());
@@ -519,6 +588,9 @@ void wifiHousekeeping() {
 }
 
 void loop() {
+  unsigned long now = millis();
+  if (loopBeat && now - loopBeat > loopWorst) loopWorst = now - loopBeat;
+  loopBeat = now;
   pumpLidar();
   ws.loop();
   server.handleClient();
