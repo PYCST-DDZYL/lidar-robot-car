@@ -24,7 +24,8 @@ N = SIZE // 2                # squares per side
 KEEP = 3                     # squares: the middle of the car stays this far from a wall (0.24 m, no squeezing between chair legs)
 TIGHT = 2                    # squares: only when nothing else is left, through a narrow place (0.16 m)
 SOFT = 6                     # squares: closer than this costs extra
-NEAR = 1.3                   # m: floor closer than this to the path counts as visited
+LOOK = 12                    # squares: near enough to see a place properly (0.96 m), no need to drive up to it
+NEAR = 2.0                   # m: floor closer than this to the path counts as visited
 KEEP_LINE = 6                # squares from a stairs line (0.48 m)
 STOP_LINE = 0.36             # m from the car's middle: give up and stop
 D8 = [(1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0),
@@ -94,6 +95,7 @@ class Explorer:
 
     def clear(self):
         self.visited = np.zeros((N, N), bool)
+        self.driven = np.zeros((N, N), bool)   # where the car has been: always a way back out
         self.done = np.zeros((N, N), bool)     # places that turned out to be not reachable / not solvable
         self.bumps = []                        # (row, col, until): something the LiDAR does not see
         self.path = []
@@ -101,7 +103,10 @@ class Explorer:
         self.home = None
 
     # ---- start / stop --------------------------------------------------------
-    def start(self, speed):
+    def start(self, speed, tour=None, leg=0):
+        self.tour = [tuple(p) for p in tour] if tour else None    # places to visit in order, on a known floor
+        self.leg = leg
+        self.skipped = 0
         self.speed = int(min(255, max(170, speed)))
         self.on, self.msg = True, "正在看周围"
         self.path, self.goal = [], None
@@ -196,6 +201,9 @@ class Explorer:
         # it may stand closer to something than it would ever drive: let it out
         a, b = slice(max(0, r - 3), r + 4), slice(max(0, c - 3), c + 4)
         ok[a, b] |= ~wall[a, b] & ~unknown[a, b] & ~nogo[a, b]
+        sub = np.s_[self.r0:self.r0 + H, self.c0:self.c0 + W]
+        ok |= self.driven[sub] & ~wall & ~nogo
+        cost[self.driven[sub] & near] += 4
         ok[r, c] = True
         ok[0] = ok[-1] = False
         ok[:, 0] = ok[:, -1] = False
@@ -203,10 +211,11 @@ class Explorer:
         reach = np.isfinite(dist)
         self.ok, self.shape = ok, (H, W)
 
-        sub = np.s_[self.r0:self.r0 + H, self.c0:self.c0 + W]
         edge = np.zeros_like(free)
         edge[1:-1, 1:-1] = free[1:-1, 1:-1] & (unknown[:-2, 1:-1] | unknown[2:, 1:-1] | unknown[1:-1, :-2] | unknown[1:-1, 2:])
         edge &= ~self.done[sub] & ~grow(wall, 1) & ~nogo
+        if self.tour is not None:
+            return self._next_leg(t, dist, prev, reach, W)
         best = None
         behind = 0          # size of the largest unseen place it cannot get to
         for kind, m, least in (("new", edge, 4), ("near", reach & ~self.visited[sub] & ~self.done[sub], 14)):
@@ -216,9 +225,11 @@ class Explorer:
                 if len(rr) < least:
                     continue
                 if kind == "new":      # stand up to 0.5 m from it
-                    at = np.zeros((H, W), bool)
-                    at[rr, cc] = True
-                    at = grow(at, 6) & reach
+                    at = self._views(rr, cc, reach & (dist * G > 0.3), wall, unknown)
+                    if at is None:
+                        at = np.zeros((H, W), bool)
+                        at[rr, cc] = True
+                        at = grow(at, 6) & reach
                     if not at.any():
                         behind = max(behind, len(rr))
                         continue
@@ -256,6 +267,32 @@ class Explorer:
                 i = int(((qr - hr) ** 2 + (qc - hc) ** 2).argmin())
                 hr, hc = int(qr[i]), int(qc[i])
             best = (0, hr, hc, "home", None, None)
+        return self._set_goal(t, best, prev, W)
+
+    def _next_leg(self, t, dist, prev, reach, W):
+        """Next place of the tour; one that cannot be reached is waited for once, then skipped."""
+        qr, qc = np.where(reach)
+        while True:
+            last = self.leg >= len(self.tour)
+            x, y = self.home if last else self.tour[self.leg]
+            gr, gc = self.cell(x, y)
+            d = (qr + self.r0 - gr) ** 2 + (qc + self.c0 - gc) ** 2
+            i = int(d.argmin())
+            if last or d[i] <= 25:      # within 0.4 m
+                return self._set_goal(t, (0, int(qr[i]), int(qc[i]), "home" if last else "tour", None, None), prev, W)
+            if self.keep > TIGHT:       # a narrow door or corner
+                self.keep = TIGHT
+                return self.plan(t)
+            if self.waits < 1:
+                self.waits, self.wait_until, self.slam.eager = 1, t + 2.5, True
+                self.path, self.goal = [], None
+                return True
+            self.waits = 0
+            self.missed = getattr(self, "missed", []) + [self.leg]
+            self.leg += 1
+            self.skipped += 1
+
+    def _set_goal(self, t, best, prev, W):
         _, gr, gc, kind, rr, cc = best
         g = (gr + self.r0, gc + self.c0, kind)
         if self.goal is None or math.hypot(g[0] - self.goal[0], g[1] - self.goal[1]) > 6 or g[2] != self.goal[2]:
@@ -268,8 +305,28 @@ class Explorer:
             path.append((k // W + self.r0, k % W + self.c0))
             k = prev[k]
         self.path = path[::-1]
-        self.msg = {"new": "去没看过的地方", "near": "把看得不细的地方补一遍", "home": "都看完了，回起点"}[kind]
+        self.msg = {"new": "去没看过的地方", "near": "把看得不细的地方补一遍", "home": "都看完了，回起点", "tour": "正在扫描"}[kind]
         return True
+
+    def _views(self, rr, cc, reach, wall, unknown):
+        """Places up to LOOK squares away with a free view of the middle of this edge."""
+        k = int(((rr - rr.mean()) ** 2 + (cc - cc.mean()) ** 2).argmin())
+        r0, c0 = int(rr[k]), int(cc[k])
+        a, b = np.where(reach[max(0, r0 - LOOK):r0 + LOOK + 1, max(0, c0 - LOOK):c0 + LOOK + 1])
+        a, b = a + max(0, r0 - LOOK), b + max(0, c0 - LOOK)
+        near = (a - r0) ** 2 + (b - c0) ** 2 <= LOOK * LOOK
+        a, b = a[near], b[near]
+        if not len(a):
+            return None
+        u = np.linspace(0, 0.92, 16)[None, :]
+        r = np.round(a[:, None] + (r0 - a[:, None]) * u).astype(int)
+        c = np.round(b[:, None] + (c0 - b[:, None]) * u).astype(int)
+        see = ~(wall[r, c] | unknown[r, c]).any(1)
+        if not see.any():
+            return None
+        out = np.zeros_like(reach)
+        out[a[see], b[see]] = True
+        return out
 
     @staticmethod
     def _spread(ok, cost, start, W):
@@ -307,6 +364,11 @@ class Explorer:
         """Do not try this one again."""
         if self.goal is None:
             return
+        if self.goal[2] == "tour":
+            self.leg += 1
+            self.waits, self.keep = 0, KEEP
+            self.goal = None
+            return
         spots = [self.goal[:2]] if self.group is None else list(zip(*(a.tolist() for a in self.group)))
         for r, c in spots:
             self.done[max(0, r - 2):r + 3, max(0, c - 2):c + 3] = True
@@ -325,6 +387,8 @@ class Explorer:
             dr, dc = disc(NEAR)
             r, c = np.clip(r + dr, 0, N - 1), np.clip(c + dc, 0, N - 1)
             self.visited[r, c] = True
+            r, c = self.cell(x, y)
+            self.driven[r - 1:r + 2, c - 1:c + 2] = True
         if not self.on:
             return []
         if self.first is None:
@@ -392,7 +456,7 @@ class Explorer:
         # arrived?
         if self.goal is not None:
             gx, gy = self.xy(*self.goal[:2])
-            if math.hypot(gx - x, gy - y) < 0.2:
+            if math.hypot(gx - x, gy - y) < (0.3 if self.goal[2] == "tour" else 0.2):
                 if self.goal[2] == "home":
                     return [self.stop("整层跑完了")]
                 self.give_up_goal()         # seen from here; what is still open there cannot be solved

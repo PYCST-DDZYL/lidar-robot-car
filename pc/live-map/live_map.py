@@ -29,7 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import numpy as np
 from PIL import Image
 
-from explore import Explorer
+from explore import G, N, Explorer, clusters, line_dist
 from slam import CELL, SIZE, Slam, rot, wrap
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -154,6 +154,20 @@ def level(log):
     return best[1]
 
 
+def this_side(log, lines):
+    """Floor the car can be on: the largest connected piece, with the stairs lines closed."""
+    free = log.reshape(N, 2, N, 2).max((1, 3)) < -0.3
+    for q in lines:
+        for r in range(int((min(q[1], q[3]) - 0.3) / G + N / 2), int((max(q[1], q[3]) + 0.3) / G + N / 2) + 1):
+            for c in range(int((min(q[0], q[2]) - 0.3) / G + N / 2), int((max(q[0], q[2]) + 0.3) / G + N / 2) + 1):
+                if line_dist(q, (c + 0.5 - N / 2) * G, (r + 0.5 - N / 2) * G) < 0.12:
+                    free[r, c] = False
+    r, c = max(clusters(free), key=lambda p: len(p[0]))
+    out = np.zeros((N, N), bool)
+    out[r, c] = True
+    return out.repeat(2, 0).repeat(2, 1)
+
+
 # ---------- map + trail --------------------------------------------------------
 class Engine:
     TURN, OK, PULL = 0, 1, 2
@@ -193,14 +207,17 @@ class Engine:
             self.clock = [0.0, None]
             if self.ex.on:
                 self.outbox.append(self.ex.stop("地图清空了，自动探索已停"))
+            self.ex.slam, self.ex.lines = self.slam, self.lines
             self.ex.clear()
             self.agree, self.try_t = [], 0
+            self.parked = None      # where it stopped: moved from there without driving = carried
             self.placed = True
             self.lines.clear()
             if self.home and os.path.exists(self.home):
                 with np.load(self.home) as f:
                     self.slam.use_map(f["log"])
                     self.lines += f["lines"].tolist()
+                self.slam.allowed = this_side(self.slam.log, self.lines) if self.lines else None
                 self.placed = False
             self.trail = []     # [x, y, state]
             self.meters = 0.0
@@ -216,7 +233,7 @@ class Engine:
                 self.guard, self.guard_lines = self.slam, [list(q) for q in self.lines]
             self.slam = Slam()
             self.slam.pose = np.array([0.0, 0.0, wrap(self.guard.pose[2] + level(self.guard.base))])
-            self.ex.slam = self.slam
+            self.ex.slam, self.ex.lines = self.slam, self.lines
             self.ex.clear()
             self._relate()
             self.trail, self.meters, self.started = [], 0.0, None
@@ -288,12 +305,19 @@ class Engine:
                 if ok and watch.lost == 0 and watch.score > 0.5:
                     self._relate()
             self.ex.sure = watch.lost == 0 and watch.score > 0.5
+            if j["cmd"] != "s" or self.parked is None:
+                self.parked = (now, watch.pose[:2].copy())
+            elif now - self.parked[0] < 1.0:
+                self.parked = (self.parked[0], watch.pose[:2].copy())
+            elif watch.base is not None and math.hypot(*(watch.pose[:2] - self.parked[1])) > 0.3:
+                self.placed, self.agree, self.parked = False, [], None    # carried: look again
+                return []
             if self.started is None:
                 self.started = t
             x, y, h = self.slam.pose
             if ok:
                 straight = j["cmd"] in "fb" or (j["cmd"] == "n" and not j.get("spin"))
-                state = self.PULL if straight and j.get("pull") and abs(j.get("err", 0)) > 6 else self.OK if straight else self.TURN
+                state = self.PULL if straight and j["cmd"] != "n" and j.get("pull") and abs(j.get("err", 0)) > 6 else self.OK if straight else self.TURN
                 if not self.trail or math.hypot(x - self.trail[-1][0], y - self.trail[-1][1]) > 0.025:
                     if self.trail:
                         step = math.hypot(x - self.trail[-1][0], y - self.trail[-1][1])
@@ -304,7 +328,7 @@ class Engine:
             a = np.radians(p["angle"][k] / 100.0)
             q = np.stack([d[k] * np.sin(a), d[k] * np.cos(a)], 1)[::2] @ rot(h).T + (x, y)
             self.dots = np.round(q, 2).reshape(-1).tolist()
-            out = self.ex.tick(now, j, ok)
+            out = self.ex.tick(now, j, ok if self.ex.slam is self.slam else watch.lost == 0)
             if not self.ex.on:
                 self._clock(False, now)
             return out
@@ -336,6 +360,7 @@ class Engine:
             self.agree = []
         self.agree.append(pose)
         if len(self.agree) >= 3:
+            self.parked = None
             self._put(floor, pose, gyro, len(p), good)
             if self.guard:      # same place on the new map
                 a, b = self.rel
@@ -391,11 +416,18 @@ class Engine:
         """Which way would drive it onto a stairs line soon: "f", "b" or both."""
         if not self.lines or not self.placed:
             return ""
-        x, y, h = self.slam.pose
+        x, y, h = self.ex.slam.pose
         way = h + self.front + math.pi / 2
         return ("f" if self.ex.heads_for_line(x, y, way) else "") + ("b" if self.ex.heads_for_line(x, y, way + math.pi) else "")
 
-    def auto(self, on, speed, now, fresh=False):
+    def tour(self):
+        p = os.path.join(os.path.dirname(self.home), "tour.json") if self.home else ""
+        if not os.path.exists(p):
+            return None
+        with open(p, encoding="utf-8") as f:
+            return json.load(f)
+
+    def auto(self, on, speed, now, fresh=False, tour=False):
         with self.lock:
             if on:
                 if not self.placed or (self.lines and (self.guard or self.slam).base is None):   # stairs need the saved map
@@ -403,7 +435,12 @@ class Engine:
                 if fresh and not self.fresh(now):
                     return
                 self.page_t = now
-                self.ex.start(speed)
+                # carrying on after a power loss: the rest of the same tour
+                stops = self.tour() if self.guard and (tour or self.ex.slam is self.guard) else None
+                leg = 0 if fresh else self.ex.leg
+                if stops:       # the known floor plans the way, the new map is only drawn
+                    self.ex.slam, self.ex.lines = self.guard, self.guard_lines
+                self.ex.start(speed, stops, leg if stops else 0)
                 self._clock(True, now)
             elif self.ex.on:
                 self.outbox.append(self.ex.stop("已停"))
@@ -427,10 +464,10 @@ class Engine:
                                                   (c1 - SIZE / 2) * CELL, (r1 - SIZE / 2) * CELL],
                 "cmd": s.get("cmd", "s"), "err": s.get("err", 0), "hold": s.get("hold", 1),
                 "tracking": s.get("tracking", 0), "pull": s.get("pull", 0), "restarts": self.restarts,
-                "auto": self.ex.state(), "placed": self.placed, "edge": self.edge(),
+                "auto": self.ex.state() if self.ex.slam is self.slam else {**self.ex.state(), "path": []}, "placed": self.placed, "edge": self.edge(),
                 "lines": [] if self.guard else self.lines, "stairs": len(self.lines), "fresh": self.guard is not None,
                 "clock": round(self.clock[0] + (now - self.clock[1] if self.clock[1] else 0), 1),
-                "home": bool(self.home and os.path.exists(self.home)),
+                "home": bool(self.home and os.path.exists(self.home)), "tour": bool(self.tour()),
             }
 
     def picture(self):
@@ -636,7 +673,7 @@ def make_handler(eng):
                 if a.get("on") == "1" and a.get("stairs") != "blocked":
                     self.send_error(400)       # the page asks for this
                     return
-                eng.auto(a.get("on") == "1", int(speed) if speed.isdigit() else 200, time.time(), a.get("fresh") == "1")
+                eng.auto(a.get("on") == "1", int(speed) if speed.isdigit() else 200, time.time(), a.get("fresh") == "1", a.get("tour") == "1")
                 self._send(b"ok", "text/plain")
             elif self.path.startswith("/line?"):
                 try:

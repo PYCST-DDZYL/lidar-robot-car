@@ -48,6 +48,7 @@ class Slam:
         self.score = 1.0          # share of the scan that lies on known walls
         self.lost = 0             # turns in a row that did not fit
         self.eager = False        # draw every turn even when standing
+        self.allowed = None       # cells where the car can be at all (not beyond the stairs)
         self.full = 0.0           # points in a normal turn
         self.version = 0          # goes up when the map picture changes
 
@@ -150,6 +151,8 @@ class Slam:
             fat = o
         step = 4                               # try the free floor every 16 cm, every 5 degrees
         free = self.log[::step, ::step] < -0.5
+        if self.allowed is not None:
+            free &= self.allowed[::step, ::step]
         r, c = np.where(free)
         at = (np.stack([c, r], 1) * step + 0.5 - SIZE / 2) * CELL
         q = p[:: max(1, len(p) // 60)]
@@ -170,6 +173,10 @@ class Slam:
         found = []
         for v, x, y, a in tops[:60]:
             pose, score = self._fit(np.array([x, y, a]), fit, 20)
+            if self.allowed is not None:
+                cc = np.clip((pose[:2] / CELL + SIZE / 2).astype(int), 0, SIZE - 1)
+                if not self.allowed[cc[1], cc[0]]:
+                    continue
             if any(np.hypot(*(pose[:2] - f[1][:2])) < 0.2 and abs(wrap(pose[2] - f[1][2])) < 0.15 for f in found):
                 continue
             # light does not go through walls: rays that would, count against it
