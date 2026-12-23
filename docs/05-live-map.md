@@ -35,6 +35,14 @@ When every way left looks blocked it waits 2.5 s twice (people move on), then tr
 
 Checked in simulation with a person walking 1.2 m behind the car: 8 of 8 runs complete in 78–138 s, no contact, no legs left on the map, at least 0.47 m from the (unblocked) stairs.
 
+## A planned route
+
+With `maps/tour.json` (a list of `[x, y]` places on the saved floor, in order) 从零扫描 visits those places instead of looking for unseen ones. The way between them is planned on the saved floor, the map on screen is still drawn from nothing. Good for filming, and for keeping it out of places the LiDAR misjudges: to it, the space under a bed is free floor. Mark beds with the same lines as stairs.
+
+After a power loss: leave the car where it is, switch it on, wait for the yellow car, 接着现在的图跑. It carries on with the next place.
+
+**Real runs, 2026-12-22:** exploring by itself 98 s, 36 m, whole floor. Exploring with one more door open it drove under a bed and got stuck. Planned route 118 s, 43 m, all 25 places reached, never closer than 0.57 m to a line.
+
 ## Stairs
 
 To the LiDAR, stairs going down look like free floor: in simulation the car drove straight into them. So:
@@ -43,7 +51,7 @@ To the LiDAR, stairs going down look like free floor: in simulation the car drov
 2. **Mark it on the map** (楼梯线: drag from one side of the opening to the other). Driving by itself keeps 0.48 m away and stops everything below 0.36 m; the drive buttons on this page refuse to drive onto the line. The car's own page (`lidarcar.local`) does not know the lines.
 3. 自动跑 only starts after both are confirmed, and with lines only on the saved map.
 
-**Saved floor** (`maps/home.npz`, stays on the PC): the program starts from it, and the car finds out by itself where it stands (stand still for ~3 s; three looks must agree). Scans are always fitted to the saved map, not to what was just drawn: before that, a slip while turning could redraw the map, agree with itself and end up 0.67 m off. Another floor: `start.bat --new`, drive round, draw the lines, 把现在的图存成家里的地图.
+**Saved floor** (`maps/home.npz`, stays on the PC): the program starts from it, and the car finds out by itself where it stands (stand still for ~3 s; three looks must agree). Places beyond a line are ruled out, and a car that was carried is looked for again. Scans are always fitted to the saved map, not to what was just drawn: before that, a slip while turning could redraw the map, agree with itself and end up 0.67 m off. Another floor: `start.bat --new`, drive round, draw the lines, 把现在的图存成家里的地图.
 
 **Checked:** place found in 45 of 45 real scans, with a map from an earlier drive. 24 simulated runs with moved furniture, strong pulls and slow WiFi: never on the stairs, closest 0.33 m, position at most 0.20 m off.
 
