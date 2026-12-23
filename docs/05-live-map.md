@@ -43,6 +43,15 @@ After a power loss: leave the car where it is, switch it on, wait for the yellow
 
 **Real runs, 2026-12-22:** exploring by itself 98 s, 36 m, whole floor. Exploring with one more door open it drove under a bed and got stuck. Planned route 118 s, 43 m, all 25 places reached, never closer than 0.57 m to a line.
 
+## The car must never wait for a phone
+
+Until 2026-12-22 the car's main loop froze for 1-3 s, once about 8 s while driving, whenever a phone on its WebSocket took data slowly (screen off, page in the background): the library waits up to 10 s for each message. Meanwhile the wheels kept their last power and neither the stop button, the 0.4 s timeout nor the stairs line worked. Three connections that never read reproduced it: 10 s each time.
+
+- The car only sends to clients that have room for a whole message, and drops one that takes nothing for 3 s. Same test afterwards: longest pause 21 ms.
+- A separate timer switches the wheels off when the main loop has been stuck for 0.3 s. Tested by freezing it for 5 s on purpose.
+- The phones talk to the PC only, also for driving. The car has one connection however many are looking.
+- `stuck`, `worst` (ms), `skip`, `drop` in the car's status show whether it happens again.
+
 ## Stairs
 
 To the LiDAR, stairs going down look like free floor: in simulation the car drove straight into them. So:

@@ -140,7 +140,9 @@ class Slam:
         p, d = p[k], d[k]
         if len(p) < 80:
             return None, 0.0, 0.0
-        wall = self.log > 0.8
+        # the saved map where it knows the place: a run that went astray has drawn nonsense into the other
+        known = self.log if self.base is None else np.where(np.abs(self.base) > 0.3, self.base, self.log)
+        wall = known > 0.8
         fat = wall.copy()                      # walls 3 cells wider: forgiving first look
         for _ in range(3):
             o = fat.copy()
@@ -150,7 +152,7 @@ class Slam:
             o[:, :-1] |= fat[:, 1:]
             fat = o
         step = 4                               # try the free floor every 16 cm, every 5 degrees
-        free = self.log[::step, ::step] < -0.5
+        free = known[::step, ::step] < -0.5
         if self.allowed is not None:
             free &= self.allowed[::step, ::step]
         r, c = np.where(free)

@@ -6,9 +6,8 @@
 
 Then open the printed address on any device in the same WiFi. Everything stays
 on this PC: maps and recordings are never uploaded, and only addresses of the
-home network are answered. The drive buttons on the page talk to the car
-directly, like the car's own page; this program only sends orders while
-"自动" (explore.py) is on and a page is open to watch it.
+home network are answered. The drive buttons go through this program too: the
+car then has one connection to serve, however many phones are looking.
 """
 import argparse
 import base64
@@ -43,6 +42,7 @@ class CarSocket:
 
     def __init__(self, host, timeout=3):
         self.s = socket.create_connection((host, CAR_PORT), timeout=timeout)
+        self.tx = threading.Lock()
         key = base64.b64encode(os.urandom(16)).decode()
         self.s.sendall((f"GET / HTTP/1.1\r\nHost: {host}:{CAR_PORT}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                         f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
@@ -81,7 +81,8 @@ class CarSocket:
 
     def send(self, text):
         b, k = text.encode(), os.urandom(4)
-        self.s.sendall(bytes([0x81, 0x80 | len(b)]) + k + bytes(c ^ k[i % 4] for i, c in enumerate(b)))
+        with self.tx:
+            self.s.sendall(bytes([0x81, 0x80 | len(b)]) + k + bytes(c ^ k[i % 4] for i, c in enumerate(b)))
 
     def close(self):
         self.s.close()
@@ -197,6 +198,8 @@ class Engine:
         self.placed = True    # False: on a saved map, but it does not know where yet
         self.ex = Explorer(self.slam, self.front, self.lines)
         self.outbox = []      # messages for the car
+        self.sock = None      # the one connection to the car; the pages have none of their own
+        self.seen_t = 0       # when the car was last heard
         self.page_t = 0       # when a page last asked: nobody watching = no driving alone
         self.reset()
 
@@ -446,6 +449,17 @@ class Engine:
                 self.outbox.append(self.ex.stop("已停"))
                 self._clock(False, now)
 
+    def drive(self, d, speed):
+        """A drive button on a page: straight on to the car. It stops 0.4 s after the last one."""
+        s = self.sock
+        if s is None:
+            return False
+        try:
+            s.send(f"cmd {d} {speed}")
+            return True
+        except OSError:
+            return False
+
     def state(self, since, eid):
         with self.lock:
             if eid != self.id or since > len(self.trail):
@@ -454,7 +468,7 @@ class Engine:
             r0, r1, c0, c1 = self.slam.bounds()
             x, y, h = (float(v) for v in self.slam.pose)
             return {
-                "id": self.id, "link": self.link, "host": self.host, "lidar": now - self.last_scan < 1,
+                "id": self.id, "link": self.link, "car": self.sock is not None, "lidar": now - self.last_scan < 1,
                 "pose": [round(x, 3), round(y, 3), round(h + self.front + math.pi / 2, 4)],
                 "lost": self.slam.lost > 3, "score": round(self.slam.score, 2),
                 "since": since, "trail": self.trail[since:], "meters": round(self.meters, 1),
@@ -532,7 +546,7 @@ def run_car(eng, host, record, search=False):
         if h != last and not host:
             with open(memo, "w") as f:
                 f.write(h)
-        last, eng.host, eng.link = h, h, "已连上"
+        last, eng.host, eng.link, eng.sock = h, h, "已连上", s
         print("car connected", time.strftime("%H:%M:%S"), flush=True)
         n = 0
         try:
@@ -571,6 +585,7 @@ def run_car(eng, host, record, search=False):
             if eng.ex.on and eng.ex.armed:
                 eng.ex.armed, eng.ex.first = False, time.time() + 8   # give it time to come back
         finally:
+            eng.sock = None
             s.close()
             if rec:
                 rec.flush()
@@ -675,6 +690,11 @@ def make_handler(eng):
                     return
                 eng.auto(a.get("on") == "1", int(speed) if speed.isdigit() else 200, time.time(), a.get("fresh") == "1", a.get("tour") == "1")
                 self._send(b"ok", "text/plain")
+            elif self.path.startswith("/drive?"):
+                a = dict(x.split("=", 1) for x in self.path.partition("?")[2].split("&") if "=" in x)
+                d, v = a.get("d", "s"), a.get("s", "0")
+                ok = len(d) == 1 and d in "fblrqezcs" and v.isdigit() and eng.drive(d, min(int(v), 255))
+                self._send(b"ok" if ok else b"no", "text/plain")
             elif self.path.startswith("/line?"):
                 try:
                     q = [float(v) for v in self.path.partition("?")[2].split(",")]

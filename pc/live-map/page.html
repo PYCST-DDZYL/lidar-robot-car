@@ -35,6 +35,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 #fx{position:fixed;left:50%;transform:translateX(-50%);bottom:max(22px,env(safe-area-inset-bottom));width:min(320px,80%);height:78px;border-radius:22px;border:2px solid #fca5a5;background:#b91c1c;font-size:28px;font-weight:700}
 #fx.end{background:#1e3a8a;border-color:#60a5fa;font-size:20px;height:58px}
 #cnt{position:fixed;inset:0;z-index:9;align-items:center;justify-content:center;font-size:190px;font-weight:800;background:#0a0e15}
+.view #tools,.view #pad,.view #sp,.view #fx.end{display:none}
 </style></head><body>
 <canvas id="cv"></canvas>
 <div id="top" class="box"><div><span id="link"></span><b id="ttl">连接中…</b></div><div id="sub"></div>
@@ -80,7 +81,7 @@ async function poll(){
   if(v!=mapV&&!loading){loading=true;loadMap(v)}
   if(p&&p.auto.on&&!j.auto.on&&!film)toast(j.auto.msg,1);
   $('auto').classList.toggle('on',j.auto.on);const at=j.auto.on?'停':'自动<br>跑';if($('auto').innerHTML!=at)$('auto').innerHTML=at;
-  car(j.host);
+  if(VIEW&&film!=(j.fresh))setFilm(j.fresh);
  }catch(e){fails++}
  setTimeout(poll,fails>2?1000:120)}
 async function loadMap(v){
@@ -88,20 +89,17 @@ async function loadMap(v){
  setTimeout(()=>loading=false,350)}
 let tT=0;function toast(t,info){const e=$('toast');e.textContent=t;e.className=info?'info':'';e.style.display='block';clearTimeout(tT);tT=setTimeout(()=>e.style.display='none',5000)}
 // ---------- drive: straight to the car, it stops by itself 0.4 s after the last command ----------
-let ws=null,wsOk=false,wsHost=null;
-function car(h){
- if(!h||(ws&&wsHost==h))return;
- if(ws)try{ws.onclose=null;ws.close()}catch(e){}
- wsHost=h;ws=new WebSocket('ws://'+h+':81/');ws.binaryType='arraybuffer';
- ws.onopen=()=>{wsOk=true};ws.onclose=()=>{wsOk=false;setTimeout(()=>{ws=null},1000)}}
+const VIEW=location.search.includes('view');if(VIEW)document.body.classList.add('view'); // a second screen: only looks, no connection to the car
+// Everything goes through the PC. One request at a time, always the newest order; a stop overtakes.
+let busy=false,want=null;
+async function send(d,v){want=[d,v];if(busy&&d!='s')return;busy=true;while(want){const[a,b]=want;want=null;try{const r=await post('/drive?d='+a+'&s='+b);if(a!='s'&&r&&await r.text()!='ok')toast('还没连上小车，按键没有用')}catch(e){}}busy=false}
 const VEC={f:[1,0],b:[-1,0],l:[0,-1],r:[0,1],q:[1,-1],e:[1,1],z:[-1,-1],c:[-1,1]},held=new Map();let cur=null,rep=null;
 function combine(){let a=0,b=0;for(const d of held.values()){if(d=='s')return null;a+=VEC[d][0];b+=VEC[d][1]}
  a=Math.sign(a);b=Math.sign(b);if(!a&&!b)return null;return a>0?(b<0?'q':b>0?'e':'f'):a<0?(b<0?'z':b>0?'c':'b'):b<0?'l':'r'}
-function send(m){if(ws&&ws.readyState==1)ws.send(m)}
 function drive(){const d=combine();document.querySelectorAll('#pad button').forEach(b=>b.classList.toggle('act',b.dataset.d==d));
  if(d==cur)return;if(d)autoOff();cur=d;clearInterval(rep);
- if(d){if(!wsOk)toast('还没连上小车，按键没有用');const go=()=>{const w='fqe'.includes(cur)?'f':'bzc'.includes(cur)?'b':'-';if(S&&S.edge.includes(w)){send('cmd s 0');toast('前面是楼梯，不能再往前');return}if(S&&!S.placed&&S.stairs&&w!='-'&&!go.said){go.said=1;toast('还没认出位置，楼梯保护没开，慢一点')}send('cmd '+cur+' '+$('spd').value)};go();rep=setInterval(go,150)}else send('cmd s 0')}
-function halt(){autoOff();held.clear();drive();send('cmd s 0')}
+ if(d){const go=()=>{const w='fqe'.includes(cur)?'f':'bzc'.includes(cur)?'b':'-';if(S&&S.edge.includes(w)){send('s',0);toast('前面是红线（楼梯或床），不能再往前');return}if(S&&!S.placed&&S.stairs&&w!='-'&&!go.said){go.said=1;toast('还没认出位置，楼梯保护没开，慢一点')}send(cur,$('spd').value)};go();rep=setInterval(go,150)}else send('s',0)}
+function halt(){autoOff();held.clear();drive();send('s',0)}
 const post=u=>fetch(u,{method:'POST',headers:{'X-Live-Map':'1'}}).catch(()=>{});
 function autoOff(){if(S&&S.auto.on){S.auto.on=false;post('/auto?on=0')}}
 document.querySelectorAll('#pad button').forEach(b=>{

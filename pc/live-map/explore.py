@@ -408,7 +408,7 @@ class Explorer:
         self.armed = True
         stand = f"nav {heading:.1f} 0 {self.speed}"
         if self.lines and self.to_line(x, y) < STOP_LINE:
-            return [self.stop("离楼梯太近，已停。请用手把车挪开")]
+            return [self.stop("离红线（楼梯或床）太近，已停。把车挪到空地中间再开始")]
         if not ok or s.lost or (self.lines and not self.sure):   # not sure where it is: do not move
             if self.lost_t < 0:
                 self.lost_t = t
