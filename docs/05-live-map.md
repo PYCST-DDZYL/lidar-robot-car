@@ -4,6 +4,10 @@ Drive the car and watch the rooms appear, on the phone or the PC. No flashing ne
 
 **Use:** double-click `pc/live-map/start.bat`, switch the car on, open the printed address on the phone (same WiFi). The page has the drive buttons too. White = walls and furniture, dark blue = free floor, black = not seen yet; blue line = straight, gray = turning, red = could not be pulled straight.
 
+**Without a car:** double-click `pc/live-map/demo.bat` (or `python live_map.py --demo --open`). A simulated car maps a made-up flat, then waits for taps. Only the car and the flat are simulated (`demo.py`); it sends the same messages as the real one.
+
+**English or Chinese:** the page follows the browser's language; the button is under 怎么画的 / How it works.
+
 **How it works** (`pc/live-map/slam.py`, numpy only, ~3 ms per LiDAR turn)
 
 1. The car moves while the LiDAR spins once, so each turn is straightened with the gyro's turn rate and the last speed.
@@ -26,6 +30,12 @@ The PC only says which way to point (`nav <heading> <1 forward | 0 turn | -1 bac
 When every way left looks blocked it waits 2.5 s twice (people move on), then tries narrower places (0.16 m) if more than a metre of unseen edge lies behind.
 
 **First real run** (2026-12-21): 112 s and 48 m by itself, never closer than 0.63 m to the stairs line, never unsure where it was; cut short by two complete power losses. It cannot see cables or socks: clear small things away. Stairs: see below.
+
+## Tap a place, the car drives there
+
+去这里 / Go there, then tap the map. The way is planned like above and the car stays where it was sent (within 0.2 m). It asks once about the stairs, then every tap goes at once; any drive button stops it. Places it cannot reach are refused.
+
+**Checked in simulation only** (2026-12-25, the board is in another project): 80 of 81 places reached on the recorded floor, 8-13 cm off; 30 taps beyond the stairs line, all refused, never closer than 0.45 m.
 
 ## Mapping from nothing, and filming it
 
