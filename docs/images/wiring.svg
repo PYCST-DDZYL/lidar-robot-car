@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1360 610" role="img" aria-label="Wiring: LiDAR and gyro to the ESP32, ESP32 to the motor driver, battery and two motors to the motor driver">
+<style>text{font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}.t{font-size:25px;font-weight:600;fill:#f1f5f9;text-anchor:middle}.s{font-size:16px;fill:#94a3b8;text-anchor:middle}.p{font-size:17px;fill:#cbd5e1}.g{font-size:16px;text-anchor:middle;font-weight:600}</style>
+<rect x="1" y="1" width="1358" height="608" rx="22" fill="#0d1117" stroke="#30363d" stroke-width="2"/>
+<polyline points="230,90 320,90 320,28 735,28 735,100" fill="none" stroke="#f87171" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="230,140 430,140" fill="none" stroke="#e2e8f0" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="230,190 430,190" fill="none" stroke="#34d399" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="620,100 850,100" fill="none" stroke="#f87171" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="620,150 850,150" fill="none" stroke="#94a3b8" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="620,235 850,235" fill="none" stroke="#e2e8f0" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="620,285 850,285" fill="none" stroke="#a78bfa" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="620,365 850,365" fill="none" stroke="#60a5fa" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="620,415 850,415" fill="none" stroke="#34d399" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="230,400 430,400" fill="none" stroke="#f87171" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="230,447 430,447" fill="none" stroke="#fbbf24" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="230,494 430,494" fill="none" stroke="#fb923c" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="230,541 430,541" fill="none" stroke="#94a3b8" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="1040,100 1160,100" fill="none" stroke="#f87171" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="1040,150 1160,150" fill="none" stroke="#94a3b8" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="1040,300 1160,300" fill="none" stroke="#e2e8f0" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="1040,350 1160,350" fill="none" stroke="#e2e8f0" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="1040,460 1160,460" fill="none" stroke="#e2e8f0" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="1040,510 1160,510" fill="none" stroke="#e2e8f0" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="735" cy="100" r="9" fill="#f87171"/>
+<rect x="40" y="60" width="190" height="165" rx="16" fill="#161b26" stroke="#3b4658" stroke-width="2"/>
+<text x="135.0" y="128" class="t">LiDAR</text><text x="135.0" y="153" class="s">D500</text>
+<rect x="40" y="375" width="190" height="190" rx="16" fill="#161b26" stroke="#3b4658" stroke-width="2"/>
+<text x="113.0" y="462" class="t">Gyro</text><text x="113.0" y="487" class="s">MPU6050</text>
+<rect x="430" y="60" width="190" height="505" rx="16" fill="#161b26" stroke="#3b4658" stroke-width="2"/>
+<text x="525.0" y="326" class="t">ESP32-S3</text><text x="525.0" y="351" class="s"></text>
+<rect x="850" y="60" width="190" height="505" rx="16" fill="#161b26" stroke="#3b4658" stroke-width="2"/>
+<text x="945.0" y="190" class="t">L298N</text><text x="945.0" y="215" class="s">motor driver</text>
+<rect x="1160" y="60" width="160" height="130" rx="16" fill="#161b26" stroke="#3b4658" stroke-width="2"/>
+<text x="1240.0" y="112" class="t">Battery</text><text x="1240.0" y="137" class="s">6 × AA</text>
+<rect x="1160" y="270" width="160" height="110" rx="16" fill="#161b26" stroke="#3b4658" stroke-width="2"/>
+<text x="1240.0" y="318" class="t">Motor</text><text x="1240.0" y="343" class="s">right wheel</text>
+<rect x="1160" y="430" width="160" height="110" rx="16" fill="#161b26" stroke="#3b4658" stroke-width="2"/>
+<text x="1240.0" y="478" class="t">Motor</text><text x="1240.0" y="503" class="s">left wheel</text>
+<rect x="248" y="75" width="60" height="30" rx="15" fill="#0d1117" stroke="#f87171" stroke-width="2"/><text x="278" y="96" class="g" fill="#f87171">red</text>
+<rect x="288" y="125" width="84" height="30" rx="15" fill="#0d1117" stroke="#e2e8f0" stroke-width="2"/><text x="330" y="146" class="g" fill="#e2e8f0">black</text>
+<rect x="288" y="175" width="84" height="30" rx="15" fill="#0d1117" stroke="#34d399" stroke-width="2"/><text x="330" y="196" class="g" fill="#34d399">green</text>
+<text x="442" y="146" class="p" text-anchor="start">GPIO 18</text>
+<text x="442" y="196" class="p" text-anchor="start">GND</text>
+<text x="442" y="406" class="p" text-anchor="start">3V3</text>
+<text x="442" y="453" class="p" text-anchor="start">GPIO 5</text>
+<text x="442" y="500" class="p" text-anchor="start">GPIO 6</text>
+<text x="442" y="547" class="p" text-anchor="start">GND</text>
+<text x="218" y="406" class="p" text-anchor="end">VCC</text>
+<text x="218" y="453" class="p" text-anchor="end">SDA</text>
+<text x="218" y="500" class="p" text-anchor="end">SCL</text>
+<text x="218" y="547" class="p" text-anchor="end">GND</text>
+<text x="608" y="106" class="p" text-anchor="end">5V</text>
+<text x="862" y="106" class="p" text-anchor="start">5V</text>
+<text x="608" y="156" class="p" text-anchor="end">GND</text>
+<text x="862" y="156" class="p" text-anchor="start">GND</text>
+<text x="608" y="241" class="p" text-anchor="end">GPIO 1</text>
+<text x="862" y="241" class="p" text-anchor="start">IN1</text>
+<text x="608" y="291" class="p" text-anchor="end">GPIO 2</text>
+<text x="862" y="291" class="p" text-anchor="start">IN2</text>
+<text x="608" y="371" class="p" text-anchor="end">GPIO 42</text>
+<text x="862" y="371" class="p" text-anchor="start">IN3</text>
+<text x="608" y="421" class="p" text-anchor="end">GPIO 41</text>
+<text x="862" y="421" class="p" text-anchor="start">IN4</text>
+<text x="1028" y="106" class="p" text-anchor="end">12V</text>
+<text x="1028" y="156" class="p" text-anchor="end">GND</text>
+<text x="1028" y="306" class="p" text-anchor="end">OUT1</text>
+<text x="1028" y="356" class="p" text-anchor="end">OUT2</text>
+<text x="1028" y="466" class="p" text-anchor="end">OUT3</text>
+<text x="1028" y="516" class="p" text-anchor="end">OUT4</text>
+<text x="1172" y="106" class="p" text-anchor="start">+</text>
+<text x="1172" y="156" class="p" text-anchor="start">−</text>
+</svg>
