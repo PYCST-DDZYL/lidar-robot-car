@@ -1,10 +1,58 @@
-# LiDAR Robot Car
+<h1 align="center">LiDAR Robot Car</h1>
 
-2WD robot car that maps a room with a 360° LiDAR and drives itself to a point clicked on the map. ESP32-S3 on the car, SLAM and path planning on a PC over WiFi.
+<p align="center"><b>Put it on the floor. It comes back with a map.</b></p>
 
-![Chassis](docs/images/00-chassis.jpg)
+<p align="center"><img src="docs/images/hero.webp" width="100%" alt="The car drives through a flat by itself while the map of the rooms appears around it"></p>
 
-## Parts
+<p align="center"><sub>The real program in a made-up flat, 12 times as fast. The map of the real floor stays private.</sub></p>
+
+## Try it, no car needed
+
+Double-click `pc/live-map/demo.bat` on Windows (needs Python 3), or:
+
+```
+cd pc/live-map
+pip install -r requirements.txt
+python live_map.py --demo --open
+```
+
+Watch it map the flat. Then tap anywhere on the map, and the car drives there.
+
+## The real one
+
+<table>
+  <tr>
+    <td width="47%"><img src="docs/images/drive.webp" width="100%" alt="The car drives through a door and round a corner by itself"></td>
+    <td width="53%"><img src="docs/images/car.jpg" width="100%" alt="The car from above: LiDAR, battery box, motor driver, two motors, gyro, ESP32-S3"></td>
+  </tr>
+</table>
+
+- **1 min 38 s** to explore 50 m² by itself.
+- **1 min 49 s** for the whole floor, 61 m², along a planned route.
+- Six complete runs, and 90 % of the walls agree within 5 cm.
+
+## How it works
+
+<table>
+  <tr>
+    <td width="33%" valign="top"><b>1. Look</b><br>The LiDAR measures 450 distances, 10 times a second.</td>
+    <td width="33%" valign="top"><b>2. Think</b><br>The PC fits each turn onto the map, finds the car on it, and picks the next place it has not seen.</td>
+    <td width="33%" valign="top"><b>3. Drive</b><br>The ESP32 steers by gyro, 50 times a second, and stops 30 cm before anything in front.</td>
+  </tr>
+</table>
+
+Mapping and planning are about 800 lines of Python with nothing but numpy. No cloud, no internet.
+
+## What went wrong, and what fixed it
+
+| Problem | Fix |
+|---|---|
+| **It froze with the wheels turning.** A phone with its screen off held up the car's program for up to 10 seconds. | The car no longer waits for anyone, and a timer cuts the motors after 0.3 s. |
+| **Stairs look like floor to a LiDAR.** In simulation it drove straight into them. | A line on the map that it never crosses, and a box in front of the real stairs. |
+| **It pulled to the right.** | The gyro notices at once, and one wheel slows down until it is straight again. |
+| **It got stuck under a bed** and thought the floor was finished. | It backs out the way it came. |
+
+## Build one
 
 <table>
   <tr>
@@ -26,16 +74,18 @@
 
 Click a picture for a listing: the same type of part, not always the same shop. Pictures: AliExpress sellers.
 
-## Progress
+![Wiring](docs/images/wiring.svg)
 
-- [x] [LiDAR bring-up](docs/01-lidar-bringup.md)
-- [x] ESP32-S3 setup (`firmware/esp32-hello`: RGB LED + serial hello)
-- [x] [Motor test](docs/02-motor-test.md)
-- [x] LiDAR → ESP32 → PC over WiFi
-- [ ] [Radar view + keep straight](docs/04-radar-drive.md): drive from the LiDAR view at `http://lidarcar.local`; keep straight holds the heading on straight moves, from an MPU6050 gyro (SDA GPIO5, SCL GPIO6) or LiDAR scan matching without it
-- [x] [Live map](docs/05-live-map.md): drive and watch the rooms appear on the phone (`pc/live-map/start.bat`)
-- [x] Drive round the floor by itself: whole floor in 2 min, 43 m
-- [ ] Click-to-navigate
-- [ ] Custom PCB
+The colours of the LiDAR cable are unusual: black is the data wire, white stays free. Leave the two jumpers (ENA, ENB) on the L298N.
+
+1. [See the LiDAR on a PC](docs/01-lidar-bringup.md)
+2. [Turn the motors](docs/02-motor-test.md)
+3. [Send the LiDAR over WiFi](docs/03-lidar-wifi.md)
+4. [Drive straight](docs/04-radar-drive.md)
+5. [Draw the map and let it drive by itself](docs/05-live-map.md)
+
+## Next
+
+A circuit board of its own instead of loose wires.
 
 What changed and why, in Chinese: [CHANGELOG.md](CHANGELOG.md)
