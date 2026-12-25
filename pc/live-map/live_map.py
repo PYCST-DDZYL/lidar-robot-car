@@ -3,6 +3,7 @@
     python live_map.py                        find the car on this network
     python live_map.py --host 192.168.1.50    or say where it is
     python live_map.py --replay recordings/x  play a recording again (--speed 5)
+    python live_map.py --demo                 no car: a simulated one in a made-up flat
 
 Then open the printed address on any device in the same WiFi. Everything stays
 on this PC: maps and recordings are never uploaded, and only addresses of the
@@ -175,6 +176,8 @@ class Engine:
 
     def __init__(self, front_deg, home=None):
         self.lock = threading.RLock()
+        self.now = time.time  # the demo has a clock of its own
+        self.demo = False
         self.slam = Slam()
         self.front = math.radians(front_deg)   # car front, counter-clockwise from the LiDAR's 0 mark
         self.host = None
@@ -449,6 +452,19 @@ class Engine:
                 self.outbox.append(self.ex.stop("已停"))
                 self._clock(False, now)
 
+    def goto(self, x, y, speed, now):
+        """Drive to one place on the map on the page, by the known floor, and stay there."""
+        with self.lock:
+            if not self.placed or (self.lines and (self.guard or self.slam).base is None):
+                return False
+            self.page_t = now
+            if self.ex.slam is not self.slam:       # the places of a planned route are on the other map
+                self.ex.slam, self.ex.lines = self.slam, self.lines
+                self.ex.clear()
+            self._clock(False, now)
+            self.ex.start(speed, [(x, y)], stay=True)
+            return True
+
     def drive(self, d, speed):
         """A drive button on a page: straight on to the car. It stops 0.4 s after the last one."""
         s = self.sock
@@ -464,7 +480,7 @@ class Engine:
         with self.lock:
             if eid != self.id or since > len(self.trail):
                 since = 0
-            s, now = self.st, time.time()
+            s, now = self.st, self.now()
             r0, r1, c0, c1 = self.slam.bounds()
             x, y, h = (float(v) for v in self.slam.pose)
             return {
@@ -481,7 +497,7 @@ class Engine:
                 "auto": self.ex.state() if self.ex.slam is self.slam else {**self.ex.state(), "path": []}, "placed": self.placed, "edge": self.edge(),
                 "lines": [] if self.guard else self.lines, "stairs": len(self.lines), "fresh": self.guard is not None,
                 "clock": round(self.clock[0] + (now - self.clock[1] if self.clock[1] else 0), 1),
-                "home": bool(self.home and os.path.exists(self.home)), "tour": bool(self.tour()),
+                "home": bool(self.home and os.path.exists(self.home)), "tour": bool(self.tour()), "demo": self.demo,
             }
 
     def picture(self):
@@ -668,7 +684,7 @@ def make_handler(eng):
                     since, eid = max(0, int(a.get("since", 0))), int(a.get("id", 0))
                 except ValueError:
                     since = eid = 0
-                eng.page_t = time.time()
+                eng.page_t = eng.now()
                 self._send(json.dumps(eng.state(since, eid), ensure_ascii=False).encode(), "application/json; charset=utf-8")
             elif path == "/map.png":
                 png, box = eng.picture()
@@ -688,8 +704,20 @@ def make_handler(eng):
                 if a.get("on") == "1" and a.get("stairs") != "blocked":
                     self.send_error(400)       # the page asks for this
                     return
-                eng.auto(a.get("on") == "1", int(speed) if speed.isdigit() else 200, time.time(), a.get("fresh") == "1", a.get("tour") == "1")
+                eng.auto(a.get("on") == "1", int(speed) if speed.isdigit() else 200, eng.now(), a.get("fresh") == "1", a.get("tour") == "1")
                 self._send(b"ok", "text/plain")
+            elif self.path.startswith("/goto?"):
+                a = dict(x.split("=", 1) for x in self.path.partition("?")[2].split("&") if "=" in x)
+                speed = a.get("speed", "200")
+                try:
+                    x, y = float(a["x"]), float(a["y"])
+                except (KeyError, ValueError):
+                    x = y = math.inf
+                if a.get("stairs") != "blocked" or not max(abs(x), abs(y)) < SIZE * CELL / 2:
+                    self.send_error(400)
+                    return
+                ok = eng.goto(x, y, int(speed) if speed.isdigit() else 200, eng.now())
+                self._send(b"ok" if ok else b"no", "text/plain")
             elif self.path.startswith("/drive?"):
                 a = dict(x.split("=", 1) for x in self.path.partition("?")[2].split("&") if "=" in x)
                 d, v = a.get("d", "s"), a.get("s", "0")
@@ -717,33 +745,39 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", help="address of the car (default: search)")
     ap.add_argument("--search", action="store_true", help="look for the car on this network even if it was never seen here")
-    ap.add_argument("--port", type=int, default=8090)
+    ap.add_argument("--port", type=int, help="default 8090, the demo 8091")
     ap.add_argument("--front", type=float, default=90, help="car front, degrees counter-clockwise from the LiDAR's 0 mark")
     ap.add_argument("--no-record", action="store_true", help="do not keep a recording")
+    ap.add_argument("--demo", action="store_true", help="no car: a simulated one drives through a made-up flat")
     ap.add_argument("--replay", help="recording to play, without .jsonl/.scans")
-    ap.add_argument("--speed", type=float, default=1)
+    ap.add_argument("--speed", type=float, help="of a recording (default 1) or the demo (default 3)")
     ap.add_argument("--home", default=os.path.join(HERE, "maps", "home.npz"), help="saved floor to start from")
     ap.add_argument("--new", action="store_true", help="start with an empty map (another floor)")
     ap.add_argument("--open", action="store_true", help="open the page in the browser")
     a = ap.parse_args()
-    eng = Engine(a.front, None if a.new else a.home)
-    if a.replay:
-        work = threading.Thread(target=run_replay, args=(eng, a.replay, a.speed), daemon=True)
+    eng = Engine(a.front, None if a.new or a.demo else a.home)
+    port = a.port or (8091 if a.demo else 8090)
+    if a.demo:
+        import demo
+        eng.demo = True
+        work = threading.Thread(target=demo.run, args=(eng, a.speed or 3), daemon=True)
+    elif a.replay:
+        work = threading.Thread(target=run_replay, args=(eng, a.replay, a.speed or 1), daemon=True)
     else:
         work = threading.Thread(target=run_car, args=(eng, a.host, not a.no_record, a.search), daemon=True)
     ThreadingHTTPServer.allow_reuse_address = os.name != "nt"  # Windows would let two copies share the port
     ThreadingHTTPServer.daemon_threads = True
     try:
-        srv = ThreadingHTTPServer(("0.0.0.0", a.port), make_handler(eng))
+        srv = ThreadingHTTPServer(("127.0.0.1" if a.demo else "0.0.0.0", port), make_handler(eng))
     except OSError:
-        print(f"Port {a.port} is taken: the live map is probably running already.", flush=True)
+        print(f"Port {port} is taken: the live map is probably running already.", flush=True)
         if a.open:
-            webbrowser.open(f"http://localhost:{a.port}")
+            webbrowser.open(f"http://localhost:{port}")
         return
     work.start()
-    print(f"Open  http://localhost:{a.port}  here, or  http://{my_ip()}:{a.port}  on the phone (same WiFi)", flush=True)
+    print(f"Open  http://localhost:{port}" + ("" if a.demo else f"  here, or  http://{my_ip()}:{port}  on the phone (same WiFi)"), flush=True)
     if a.open:
-        webbrowser.open(f"http://localhost:{a.port}")
+        webbrowser.open(f"http://localhost:{port}")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

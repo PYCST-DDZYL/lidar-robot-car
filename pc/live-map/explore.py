@@ -28,6 +28,7 @@ LOOK = 12                    # squares: near enough to see a place properly (0.9
 NEAR = 2.0                   # m: floor closer than this to the path counts as visited
 KEEP_LINE = 6                # squares from a stairs line (0.48 m)
 STOP_LINE = 0.36             # m from the car's middle: give up and stop
+TOO_CLOSE = "离红线（楼梯或床）太近，已停。把车挪到空地中间再开始"
 D8 = [(1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0),
       (1, 1, 1.414), (1, -1, 1.414), (-1, 1, 1.414), (-1, -1, 1.414)]
 
@@ -91,6 +92,8 @@ class Explorer:
         self.on = False
         self.msg = ""
         self.sure = True      # set by live_map: the place on the saved map is certain (stairs)
+        self.stay = False     # drive to one place and stay there, do not come back
+        self.tour, self.leg = None, 0
         self.clear()
 
     def clear(self):
@@ -103,9 +106,10 @@ class Explorer:
         self.home = None
 
     # ---- start / stop --------------------------------------------------------
-    def start(self, speed, tour=None, leg=0):
+    def start(self, speed, tour=None, leg=0, stay=False):
         self.tour = [tuple(p) for p in tour] if tour else None    # places to visit in order, on a known floor
         self.leg = leg
+        self.stay = stay
         self.skipped = 0
         self.speed = int(min(255, max(170, speed)))
         self.on, self.msg = True, "正在看周围"
@@ -274,6 +278,8 @@ class Explorer:
         qr, qc = np.where(reach)
         while True:
             last = self.leg >= len(self.tour)
+            if last and self.stay:
+                return False            # the one place it was sent to cannot be reached
             x, y = self.home if last else self.tour[self.leg]
             gr, gc = self.cell(x, y)
             d = (qr + self.r0 - gr) ** 2 + (qc + self.c0 - gc) ** 2
@@ -305,7 +311,7 @@ class Explorer:
             path.append((k // W + self.r0, k % W + self.c0))
             k = prev[k]
         self.path = path[::-1]
-        self.msg = {"new": "去没看过的地方", "near": "把看得不细的地方补一遍", "home": "都看完了，回起点", "tour": "正在扫描"}[kind]
+        self.msg = {"new": "去没看过的地方", "near": "把看得不细的地方补一遍", "home": "都看完了，回起点", "tour": "正在过去" if self.stay else "正在扫描"}[kind]
         return True
 
     def _views(self, rr, cc, reach, wall, unknown):
@@ -408,7 +414,7 @@ class Explorer:
         self.armed = True
         stand = f"nav {heading:.1f} 0 {self.speed}"
         if self.lines and self.to_line(x, y) < STOP_LINE:
-            return [self.stop("离红线（楼梯或床）太近，已停。把车挪到空地中间再开始")]
+            return [self.stop(TOO_CLOSE)]
         if not ok or s.lost or (self.lines and not self.sure):   # not sure where it is: do not move
             if self.lost_t < 0:
                 self.lost_t = t
@@ -456,9 +462,11 @@ class Explorer:
         # arrived?
         if self.goal is not None:
             gx, gy = self.xy(*self.goal[:2])
-            if math.hypot(gx - x, gy - y) < (0.3 if self.goal[2] == "tour" else 0.2):
+            if math.hypot(gx - x, gy - y) < (0.3 if self.goal[2] == "tour" and not self.stay else 0.2):
                 if self.goal[2] == "home":
                     return [self.stop("整层跑完了")]
+                if self.stay:
+                    return [self.stop("到了")]
                 self.give_up_goal()         # seen from here; what is still open there cannot be solved
                 self.plan_t = -9.0
                 self.keep, self.waits = KEEP, min(self.waits, 1)
@@ -468,7 +476,9 @@ class Explorer:
         if t - self.plan_t > 2.0 or not self.path:
             self.plan_t = t
             if not self.plan(t):
-                return [self.stop("找不到能走的路，自动探索已停")]
+                if self.to_line(x, y) < (KEEP_LINE + 1) * G:      # it stands where it would never drive
+                    return [self.stop(TOO_CLOSE)]
+                return [self.stop("那里开不过去" if self.stay else "找不到能走的路，自动探索已停")]
             if not self.path:
                 return [stand]
 
@@ -486,4 +496,4 @@ class Explorer:
 
     def state(self):
         path = [[round(v, 2) for v in self.xy(r, c)] for r, c in self.path[::3] + self.path[-1:]] if self.on else []
-        return {"on": self.on, "msg": self.msg, "path": path}
+        return {"on": self.on, "msg": self.msg, "path": path, "stay": self.stay}

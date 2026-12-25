@@ -27,7 +27,8 @@ button{font:inherit;color:inherit;cursor:pointer}
 #help h2,#ask h2,#lin h2{margin:0 0 8px;font-size:18px}#help p,#ask p,#lin p{margin:8px 0;color:#cbd5e1}#help button,#ask button,#lin button{margin-top:8px;width:100%;padding:11px;border-radius:12px;border:0;background:#2563eb}
 @media(max-height:470px){#pad{grid-template-columns:repeat(3,54px);grid-auto-rows:44px}#tools{flex-direction:row}#tools button{height:44px}#top{max-width:46%}}
 #ask label{display:flex;gap:10px;align-items:flex-start;margin:10px 0;padding:10px 12px;border-radius:12px;background:#3b1212;border:1px solid #f87171}#ask input{width:22px;height:22px;flex:none;margin:1px 0 0;accent-color:#ef4444}#ask button:disabled{background:#334155!important;color:#8a97a8}
-#tools button{height:47px}
+#tools button{height:47px}u{text-decoration:none}
+@media(hover:hover) and (pointer:fine){#pad{grid-template-columns:repeat(3,48px);grid-auto-rows:42px;gap:6px}#pad button{font-size:14px}#pad .c{font-size:12px}}
 .film #tools,.film #pad,.film #sp,.film #key,.film #top{display:none}
 #film,#cnt{display:none}.film #film{display:block}
 #fh{position:fixed;left:0;right:0;top:max(20px,env(safe-area-inset-top));text-align:center;pointer-events:none;text-shadow:0 2px 12px #000}
@@ -38,36 +39,41 @@ button{font:inherit;color:inherit;cursor:pointer}
 .view #tools,.view #pad,.view #sp,.view #fx.end{display:none}
 </style></head><body>
 <canvas id="cv"></canvas>
-<div id="top" class="box"><div><span id="link"></span><b id="ttl">连接中…</b></div><div id="sub"></div>
-<div id="key"><span><i style="background:#4c9bf5"></i>直行</span><span><i style="background:#8a97a8"></i>转弯</span><span><i style="background:#ff6b6b"></i>拉不直</span></div></div>
-<div id="tools"><button id="auto" class="box">自动<br>跑</button><button id="fol" class="box">跟着<br>车</button><button id="fit" class="box on">看<br>全部</button><button id="stl" class="box">楼梯<br>线</button><button id="sav" class="box">保存<br>图片</button><button id="clr" class="box">重新<br>画</button><button id="hlp" class="box">怎么<br>画的</button></div>
-<div id="sp" class="box">速度 <b id="spv"></b><input id="spd" type="range" min="120" max="255"><small>低于 180 易走歪</small></div>
-<div id="pad"><button class="c" data-d="q">左前</button><button data-d="f">前</button><button class="c" data-d="e">右前</button><button data-d="l">左</button><button class="s" data-d="s">停</button><button data-d="r">右</button><button class="c" data-d="z">左后</button><button data-d="b">后</button><button class="c" data-d="c">右后</button></div>
+<div id="top" class="box"><div><span id="link"></span><b id="ttl" data-en="Connecting…">连接中…</b></div><div id="sub"></div>
+<div id="key"><span><i style="background:#4c9bf5"></i><u data-en="straight">直行</u></span><span><i style="background:#8a97a8"></i><u data-en="turning">转弯</u></span><span><i style="background:#ff6b6b"></i><u data-en="pulled aside">拉不直</u></span></div></div>
+<div id="tools"><button id="auto" class="box">自动<br>跑</button><button id="tap" class="box" data-en="Go<br>there">去<br>这里</button><button id="fol" class="box" data-en="Follow">跟着<br>车</button><button id="fit" class="box on" data-en="Whole<br>map">看<br>全部</button><button id="stl" class="box" data-en="Stairs">楼梯<br>线</button><button id="sav" class="box" data-en="Save<br>picture">保存<br>图片</button><button id="clr" class="box" data-en="Start<br>over">重新<br>画</button><button id="hlp" class="box" data-en="How it<br>works">怎么<br>画的</button></div>
+<div id="sp" class="box"><u data-en="Speed">速度</u> <b id="spv"></b><input id="spd" type="range" min="120" max="255"><small data-en="below 180 it wanders">低于 180 易走歪</small></div>
+<div id="pad"><button class="c" data-d="q" data-en="↖">左前</button><button data-d="f" data-en="↑">前</button><button class="c" data-d="e" data-en="↗">右前</button><button data-d="l" data-en="←">左</button><button class="s" data-d="s" data-en="■">停</button><button data-d="r" data-en="→">右</button><button class="c" data-d="z" data-en="↙">左后</button><button data-d="b" data-en="↓">后</button><button class="c" data-d="c" data-en="↘">右后</button></div>
 <div id="film"><div id="fh"><div id="fc">0:00</div><div id="fs"></div><div id="fm"></div></div><button id="fx">停</button></div>
 <div id="cnt"></div>
 <div id="toast"></div>
-<div id="ask" class="box"><h2>让车自己把这一层跑一遍</h2>
-<p>它会自己找没扫过的地方，绕开家具，跑完回到现在这个位置。大约几分钟。</p>
-<p><b>开始前：</b>把地上的电线、袜子、小玩具收起来（雷达看不到矮的东西），想扫的房间把门打开，电池用满的。</p>
-<p><b>要停：</b>按「停」或任何方向键，马上归你开。手机锁屏或关掉网页，车也会停。</p>
-<label><input type="checkbox" id="c1"><span><b>楼梯口已经用东西挡住了</b><br>用箱子、行李箱这类比雷达高、推不动的东西，把整个口挡严。</span></label>
+<div id="ask" class="box"><h2 id="askh"></h2>
+<p id="askp" data-en="It looks for places it has not seen, keeps off the furniture and comes back here. That takes a few minutes.">它会自己找没扫过的地方，绕开家具，跑完回到现在这个位置。大约几分钟。</p>
+<p data-en="<b>Before:</b> pick up cables, socks and small toys (the LiDAR looks over them), open the doors, use full batteries."><b>开始前：</b>把地上的电线、袜子、小玩具收起来（雷达看不到矮的东西），想扫的房间把门打开，电池用满的。</p>
+<p data-en="<b>To stop it:</b> press Stop or any arrow. It also stops when the phone locks or the page is closed."><b>要停：</b>按「停」或任何方向键，马上归你开。手机锁屏或关掉网页，车也会停。</p>
+<label><input type="checkbox" id="c1"><span data-en="<b>The stairs are blocked</b><br>with something taller than the LiDAR that the car cannot push, over the whole width."><b>楼梯口已经用东西挡住了</b><br>用箱子、行李箱这类比雷达高、推不动的东西，把整个口挡严。</span></label>
 <label><input type="checkbox" id="c2"><span id="c2t"></span></label>
-<button id="gz" style="background:#059669" disabled>从零扫描（拍视频用）</button><button id="go" style="background:#1d4ed8" disabled>接着现在的图跑</button><button id="no" style="background:#334155">先不跑</button></div>
-<div id="lin" class="box"><h2>楼梯线</h2>
-<p>雷达看不到往下的楼梯。画了红线的地方，自动跑会离远一点，在这个网页上手动开过去也会拦住。</p>
-<p><b>线只是第二道保险，</b>楼梯口还是要用箱子挡住。</p>
-<button id="l1">画一条：在图上从口的一边拖到另一边</button><button id="l2" style="background:#7f1d1d">删掉最后一条</button><button id="l3" style="background:#334155">把现在的图存成家里的地图</button><button id="l4" style="background:#334155">关闭</button></div>
-<div id="help" class="box"><h2>这张图是怎么画出来的</h2>
-<p><b>1. 雷达量距离。</b>车顶的雷达每秒转 10 圈，每圈往四周打约 450 束光，量出每个方向上最近的东西有多远。</p>
-<p><b>2. 拼图。</b>电脑把每一圈和已经画好的图对齐，算出车现在在哪。转弯时用陀螺仪帮忙。</p>
-<p><b>3. 上色。</b>光停住的地方是墙或家具（白），光穿过的地方是空地（深蓝），没扫到的是黑色。同一处扫得越多越清楚。</p>
-<p><b>看不到的：</b>雷达只看它自己那个高度。桌子只看得到腿；比雷达矮的东西、玻璃、镜子、<b>往下的楼梯</b>都看不到，开车时要自己小心。</p>
-<button id="hx">知道了</button></div>
+<button id="gz" style="background:#059669" disabled>从零扫描（拍视频用）</button><button id="go" style="background:#1d4ed8" disabled></button><button id="no" style="background:#334155" data-en="Not now">先不跑</button></div>
+<div id="lin" class="box"><h2 data-en="Stairs">楼梯线</h2>
+<p data-en="The LiDAR cannot see stairs going down. The car keeps away from red lines, also when you drive it from this page.">雷达看不到往下的楼梯。画了红线的地方，自动跑会离远一点，在这个网页上手动开过去也会拦住。</p>
+<p data-en="<b>The line is only the second line of defence:</b> block the stairs with a box as well."><b>线只是第二道保险，</b>楼梯口还是要用箱子挡住。</p>
+<button id="l1" data-en="Draw one: drag from one side of the opening to the other">画一条：在图上从口的一边拖到另一边</button><button id="l2" style="background:#7f1d1d" data-en="Delete the last one">删掉最后一条</button><button id="l3" style="background:#334155" data-en="Save this map as my floor">把现在的图存成家里的地图</button><button id="l4" style="background:#334155" data-en="Close">关闭</button></div>
+<div id="help" class="box"><h2 data-en="How the map is drawn">这张图是怎么画出来的</h2>
+<p data-en="<b>1. The LiDAR measures.</b> It turns 10 times a second and sends out about 450 beams per turn: how far is the nearest thing in every direction?"><b>1. 雷达量距离。</b>车顶的雷达每秒转 10 圈，每圈往四周打约 450 束光，量出每个方向上最近的东西有多远。</p>
+<p data-en="<b>2. The PC puts it together.</b> Each turn is fitted onto the map drawn so far. That also tells where the car is; the gyro helps in turns."><b>2. 拼图。</b>电脑把每一圈和已经画好的图对齐，算出车现在在哪。转弯时用陀螺仪帮忙。</p>
+<p data-en="<b>3. Colours.</b> Where a beam ends is a wall or furniture (white), where it passed is free floor (dark blue), black has not been seen."><b>3. 上色。</b>光停住的地方是墙或家具（白），光穿过的地方是空地（深蓝），没扫到的是黑色。同一处扫得越多越清楚。</p>
+<p data-en="<b>What it cannot see:</b> it looks at its own height only. Table legs but no table tops, nothing lower than itself, no glass, no mirrors and <b>no stairs going down</b>."><b>看不到的：</b>雷达只看它自己那个高度。桌子只看得到腿；比雷达矮的东西、玻璃、镜子、<b>往下的楼梯</b>都看不到，开车时要自己小心。</p>
+<button id="hx" data-en="OK">知道了</button><button id="lng" style="background:#334155">English</button></div>
 <script>
 const $=i=>document.getElementById(i),cv=$('cv'),g=cv.getContext('2d');
 let S=null,id=0,trail=[],img=null,box=null,mapV='',loading=false,fails=0;
 let cx=0,cy=0,sc=70,follow=false,auto=true,snap=true; // view: map point in the middle, px per meter
 const LS=localStorage;
+// ---------- Chinese or English ----------
+const ZH=LS.mapLang?LS.mapLang=='zh':(navigator.languages||[]).some(l=>/^zh/i.test(l)),L=(z,e)=>ZH?z:e;
+const EN={'正在看周围':'Looking around','去没看过的地方':'Going where it has not been yet','把看得不细的地方补一遍':'Taking a closer look','都看完了，回起点':'All seen, driving back','正在过去':'On its way','正在扫描':'Scanning','等一下，看看路空出来没有':'Waiting for the way to clear','前面过不去，换条路':'Blocked, trying another way','找位置中':'Finding its place','整层跑完了':'Whole floor done','到了':'Here we are','那里开不过去':'It cannot get there','已停':'Stopped','你接手了，自动探索已停':'You took over','车上没有陀螺仪，不能自己跑':'No gyro on the car: it cannot drive by itself','车没有反应：要先烧录新程序':'The car does not answer: flash the current program','离红线（楼梯或床）太近，已停。把车挪到空地中间再开始':'Too close to a red line. Put the car on open floor and start again','找不到自己在哪了，自动探索已停':'It lost its place and stopped','一直过不去，自动探索已停':'It got stuck and stopped','找不到能走的路，自动探索已停':'It found no way and stopped','地图清空了，自动探索已停':'Map cleared','楼梯线改了，自动探索已停':'Stairs changed, stopped','网页关掉了，自动探索已停':'Page closed, stopped','车断过电，认好位置后再按一次「自动跑」':'The car lost power. Once it knows its place, press Drive again','回放':'Recording','回放结束':'End of the recording'};
+const T=m=>ZH?m:EN[m]||m;
+if(!ZH){document.documentElement.lang='en';document.title='Live map';document.querySelectorAll('[data-en]').forEach(e=>e.innerHTML=e.dataset.en)}
 // ---------- data from the PC ----------
 async function poll(){
  try{
@@ -75,30 +81,31 @@ async function poll(){
   if(j.id!=id||j.since==0){if(j.id!=id){img=null;snap=true}trail=[];id=j.id}
   trail.splice(j.since);trail.push(...j.trail);
   const p=S;S=j;
-  if(p&&j.restarts>p.restarts)toast('电压太低，车自己重启了：该换电池了');
-  if(j.pull&&!(p&&p.pull)&&!film)toast('车一直往'+(j.pull<0?'右':'左')+'拽，给满力也拉不直：看看万向轮');
+  if(p&&j.restarts>p.restarts)toast(L('电压太低，车自己重启了：该换电池了','Battery low, the car restarted: time for new ones'));
+  if(j.pull&&!(p&&p.pull)&&!film)toast(j.pull<0?L('车一直往右拽，给满力也拉不直：看看万向轮','The car keeps pulling to the right: check the caster'):L('车一直往左拽，给满力也拉不直：看看万向轮','The car keeps pulling to the left: check the caster'));
   const v=j.id+'.'+j.map;
   if(v!=mapV&&!loading){loading=true;loadMap(v)}
-  if(p&&p.auto.on&&!j.auto.on&&!film)toast(j.auto.msg,1);
-  $('auto').classList.toggle('on',j.auto.on);const at=j.auto.on?'停':'自动<br>跑';if($('auto').innerHTML!=at)$('auto').innerHTML=at;
+  if(p&&p.auto.on&&!j.auto.on){goal=null;if(!film)toast(T(j.auto.msg),1)}
+  if(j.demo)demo(j);
+  $('auto').classList.toggle('on',j.auto.on);const at=j.auto.on?L('停','Stop'):L('自动<br>跑','Drive');if($('auto').innerHTML!=at)$('auto').innerHTML=at;
   if(VIEW&&film!=(j.fresh))setFilm(j.fresh);
  }catch(e){fails++}
  setTimeout(poll,fails>2?1000:120)}
 async function loadMap(v){
  try{const r=await fetch('/map.png'),b=JSON.parse(r.headers.get('X-Box')),bm=await createImageBitmap(await r.blob());img=bm;box=b;mapV=v}catch(e){}
  setTimeout(()=>loading=false,350)}
-let tT=0;function toast(t,info){const e=$('toast');e.textContent=t;e.className=info?'info':'';e.style.display='block';clearTimeout(tT);tT=setTimeout(()=>e.style.display='none',5000)}
+let tT=0;function toast(t,info,ms){const e=$('toast');e.textContent=t;e.className=info?'info':'';e.style.display='block';clearTimeout(tT);tT=setTimeout(()=>e.style.display='none',ms||5000)}
 // ---------- drive: straight to the car, it stops by itself 0.4 s after the last command ----------
 const VIEW=location.search.includes('view');if(VIEW)document.body.classList.add('view'); // a second screen: only looks, no connection to the car
 // Everything goes through the PC. One request at a time, always the newest order; a stop overtakes.
 let busy=false,want=null;
-async function send(d,v){want=[d,v];if(busy&&d!='s')return;busy=true;while(want){const[a,b]=want;want=null;try{const r=await post('/drive?d='+a+'&s='+b);if(a!='s'&&r&&await r.text()!='ok')toast('还没连上小车，按键没有用')}catch(e){}}busy=false}
+async function send(d,v){want=[d,v];if(busy&&d!='s')return;busy=true;while(want){const[a,b]=want;want=null;try{const r=await post('/drive?d='+a+'&s='+b);if(a!='s'&&r&&await r.text()!='ok')toast(L('还没连上小车，按键没有用','No car connected yet'))}catch(e){}}busy=false}
 const VEC={f:[1,0],b:[-1,0],l:[0,-1],r:[0,1],q:[1,-1],e:[1,1],z:[-1,-1],c:[-1,1]},held=new Map();let cur=null,rep=null;
 function combine(){let a=0,b=0;for(const d of held.values()){if(d=='s')return null;a+=VEC[d][0];b+=VEC[d][1]}
  a=Math.sign(a);b=Math.sign(b);if(!a&&!b)return null;return a>0?(b<0?'q':b>0?'e':'f'):a<0?(b<0?'z':b>0?'c':'b'):b<0?'l':'r'}
 function drive(){const d=combine();document.querySelectorAll('#pad button').forEach(b=>b.classList.toggle('act',b.dataset.d==d));
  if(d==cur)return;if(d)autoOff();cur=d;clearInterval(rep);
- if(d){const go=()=>{const w='fqe'.includes(cur)?'f':'bzc'.includes(cur)?'b':'-';if(S&&S.edge.includes(w)){send('s',0);toast('前面是红线（楼梯或床），不能再往前');return}if(S&&!S.placed&&S.stairs&&w!='-'&&!go.said){go.said=1;toast('还没认出位置，楼梯保护没开，慢一点')}send(cur,$('spd').value)};go();rep=setInterval(go,150)}else send('s',0)}
+ if(d){const go=()=>{const w='fqe'.includes(cur)?'f':'bzc'.includes(cur)?'b':'-';if(S&&S.edge.includes(w)){send('s',0);toast(L('前面是红线（楼梯或床），不能再往前','Red line ahead (stairs or bed): not that way'));return}if(S&&!S.placed&&S.stairs&&w!='-'&&!go.said){go.said=1;toast(L('还没认出位置，楼梯保护没开，慢一点','It does not know its place yet, so the stairs are not guarded: slowly'))}send(cur,$('spd').value)};go();rep=setInterval(go,150)}else send('s',0)}
 function halt(){autoOff();held.clear();drive();send('s',0)}
 const post=u=>fetch(u,{method:'POST',headers:{'X-Live-Map':'1'}}).catch(()=>{});
 function autoOff(){if(S&&S.auto.on){S.auto.on=false;post('/auto?on=0')}}
@@ -112,43 +119,59 @@ addEventListener('keyup',e=>{if(KEYS[e.code]){held.delete(e.code);drive()}});
 const letGo=()=>{if(held.size)halt()};addEventListener('blur',letGo);document.addEventListener('visibilitychange',()=>{if(document.hidden)letGo()});
 $('spd').value=LS.mapSpeed||200;$('spv').textContent=$('spd').value;$('spd').oninput=e=>{$('spv').textContent=e.target.value;LS.mapSpeed=e.target.value};
 // ---------- buttons ----------
-$('auto').onclick=()=>{if(S&&S.auto.on)return halt();if(!S||S.link!='已连上'||!S.lidar)return toast('先打开车的电池，等左上角显示「正在画」');const n=S.stairs;$('gz').style.display=S.home?'':'none';$('gz').textContent=S.tour?'从零扫描（按排好的路线）':'从零扫描（拍视频用）';if(!S.placed)return toast('还在认位置，车放平别动');if(n&&!S.home)return toast('先在「楼梯线」里把这张图存成家里的地图');$('c2t').innerHTML=n?'<b>图上的红线就是楼梯，</b>位置对，而且所有往下的楼梯都画了线。车在图上的位置也对。':'<b>这一层没有往下的楼梯。</b>有的话先点「楼梯线」画上。';$('c1').checked=$('c2').checked=false;chk();$('ask').style.display='block'};
+const ready=()=>S&&S.link=='已连上'&&S.lidar?S.placed?1:toast(L('还在认位置，车放平别动','Still finding its place: keep the car still')):toast(L('先打开车的电池，等左上角显示「正在画」','Switch the car on and wait for “Drawing” at the top left'));
+let place=null; // asked for: a drive to this place, or (null) round the whole floor
+function ask(p){const n=S.stairs;place=p;$('gz').style.display=S.home&&!p?'':'none';$('gz').textContent=S.tour?L('从零扫描（按排好的路线）','From nothing (planned route)'):L('从零扫描（拍视频用）','From nothing (for filming)');
+ $('askh').textContent=p?L('让车自己开过去','Let the car drive there'):L('让车自己把这一层跑一遍','Let the car drive round the floor');$('askp').style.display=p?'none':'';$('go').textContent=p?L('开过去','Go'):L('接着现在的图跑','Go on with this map');
+ $('c2t').innerHTML=n?L('<b>图上的红线就是楼梯，</b>位置对，而且所有往下的楼梯都画了线。车在图上的位置也对。','<b>The red lines are the stairs,</b> in the right place, and every stair going down has one. The car is where the map says.'):L('<b>这一层没有往下的楼梯。</b>有的话先点「楼梯线」画上。','<b>There are no stairs going down here.</b> If there are, mark them first (Stairs).');$('c1').checked=$('c2').checked=false;chk();$('ask').style.display='block'}
+$('auto').onclick=()=>{if(S&&S.auto.on)return halt();if(S&&S.demo)return again();if(!ready())return;if(S.stairs&&!S.home)return toast(L('先在「楼梯线」里把这张图存成家里的地图','First save this map (Stairs)'));ask(null)};
+// ---------- tap a place, the car drives there ----------
+let tap=false,sure=false,goal=null;
+const tapOn=v=>{tap=v;$('tap').classList.toggle('on',v);cv.style.cursor=v?'crosshair':''};
+$('tap').onclick=()=>{if(tap)return tapOn(false);if(!ready())return;tapOn(true);toast(L('点地图上的一个地方，车就开过去','Tap a place on the map, the car drives there'),1)};
+async function goTo(p){if(!ready())return;if(S.stairs&&!S.home)return toast(L('先在「楼梯线」里把这张图存成家里的地图','First save this map (Stairs)'));if(!S.demo&&!sure)return ask(p);
+ goal=p;const r=await post('/goto?x='+p[0].toFixed(2)+'&y='+p[1].toFixed(2)+'&stairs=blocked&speed='+$('spd').value);if(!r||await r.text()!='ok'){goal=null;toast(L('现在去不了','Not possible right now'))}}
+// ---------- the demo: first a run to watch, then it is yours ----------
+let shown=0;
+function demo(j){if(!shown){$('stl').style.display='none';shown=1}if(shown==1&&j.auto.on&&!j.auto.stay){setFilm(true);shown=2}
+ else if(!j.auto.on&&(shown==2||shown==1&&j.meters>1)){shown=3;setFilm(false);tapOn(true);toast((j.auto.msg=='整层跑完了'?L('地图画好了。','The map is done. '):L('停了。','Stopped. '))+L('点图上任何一个地方，车就开过去','Tap anywhere on it: the car drives there'),1,9e3)}}
+function again(){shown=1;tapOn(false);goal=null;$('toast').style.display='none';post('/reset')}
 const chk=()=>$('go').disabled=$('gz').disabled=!($('c1').checked&&$('c2').checked);$('c1').onchange=$('c2').onchange=chk;
 // from nothing: counts down on screen (easy to line up videos with), then the big plain picture for filming
 let film=false;const setFilm=v=>{film=v;document.body.classList.toggle('film',v)};
 $('gz').onclick=async()=>{$('ask').style.display='none';const c=$('cnt');c.style.display='flex';let go=true;c.onclick=()=>{go=false};
  for(const k of [3,2,1]){c.textContent=k;for(let i=0;i<20&&go;i++)await new Promise(r=>setTimeout(r,50))}
- if(!go){c.style.display='none';return toast('取消了',1)}
+ if(!go){c.style.display='none';return toast(L('取消了','Cancelled'),1)}
  // the old map must not flash up: stay black until the empty one is there
  c.textContent='';const was=id;view(false,true);setFilm(true);await post('/auto?on=1&stairs=blocked&fresh=1&tour='+(S.tour?1:0)+'&speed='+$('spd').value);
  for(let i=0;i<40&&(!S||!S.fresh||id==was||mapV.split('.')[0]!=id);i++)await new Promise(r=>setTimeout(r,50));
- c.style.display='none';if(S&&!S.fresh){setFilm(false);toast('没有开始：车还没认好位置，等一下再按')}};
+ c.style.display='none';if(S&&!S.fresh){setFilm(false);toast(L('没有开始：车还没认好位置，等一下再按','Not started: the car is still finding its place'))}};
 $('fx').onclick=()=>{if(S&&S.auto.on)halt();else setFilm(false)};
 $('no').onclick=()=>$('ask').style.display='none';
-$('go').onclick=()=>{$('ask').style.display='none';post('/auto?on=1&stairs=blocked&speed='+$('spd').value)};
+$('go').onclick=()=>{$('ask').style.display='none';if(place){sure=true;return goTo(place)}post('/auto?on=1&stairs=blocked&speed='+$('spd').value)};
 function view(f,a){follow=f;auto=a;$('fol').classList.toggle('on',f);$('fit').classList.toggle('on',a)}
 $('fol').onclick=()=>{view(!follow,false);if(follow)sc=Math.max(sc,60)};
 let draw=null;
 $('stl').onclick=()=>$('lin').style.display='block';$('l4').onclick=()=>$('lin').style.display='none';
-$('l1').onclick=()=>{if(!S||!S.map||!S.placed)return toast('还没有图');$('lin').style.display='none';draw={};toast('用手指从楼梯口的一边拖到另一边',1)};
-let dArm=0;$('l2').onclick=()=>{if(!S||!S.lines.length)return toast('没有线');if(Date.now()-dArm>3000){dArm=Date.now();return toast('再按一次就删掉。删了车就不知道那里有楼梯')}dArm=0;post('/line?drop')};
-let hArm=0;$('l3').onclick=async()=>{if(!S||!S.placed)return toast('还没有图');if(Date.now()-hArm>3000){hArm=Date.now();return toast('再按一次就用现在的图替换存好的图',1)}hArm=0;const r=await post('/home');toast(r&&await r.text()=='ok'?'存好了，下次开机车会自己认位置':'没存成',1)};
+$('l1').onclick=()=>{if(!S||!S.map||!S.placed)return toast(L('还没有图','No map yet'));$('lin').style.display='none';draw={};toast(L('用手指从楼梯口的一边拖到另一边','Drag from one side of the opening to the other'),1)};
+let dArm=0;$('l2').onclick=()=>{if(!S||!S.lines.length)return toast(L('没有线','There is no line'));if(Date.now()-dArm>3000){dArm=Date.now();return toast(L('再按一次就删掉。删了车就不知道那里有楼梯','Press again to delete it. The car will not know about these stairs any more'))}dArm=0;post('/line?drop')};
+let hArm=0;$('l3').onclick=async()=>{if(!S||!S.placed)return toast(L('还没有图','No map yet'));if(Date.now()-hArm>3000){hArm=Date.now();return toast(L('再按一次就用现在的图替换存好的图','Press again to replace the saved map'),1)}hArm=0;const r=await post('/home');toast(r&&await r.text()=='ok'?L('存好了，下次开机车会自己认位置','Saved. Next time the car finds its place by itself'):L('没存成','Not saved'),1)};
 $('fit').onclick=()=>{view(false,true);snap=true};
-$('hlp').onclick=()=>$('help').style.display='block';$('hx').onclick=()=>$('help').style.display='none';
-let arm=0;$('clr').onclick=async()=>{if(Date.now()-arm>3000){arm=Date.now();return toast(S&&S.home?'再按一次：回到存好的地图，重新认位置':'再按一次「重新画」就清空现在的图',1)}arm=0;await post('/reset');trail=[];img=null;toast(S&&S.home?'车放平别动，正在重新认位置':'已清空，重新开始画',1)};
-$('sav').onclick=()=>{if(!box)return toast('还没有图',1);
+$('hlp').onclick=()=>$('help').style.display='block';$('hx').onclick=()=>$('help').style.display='none';$('lng').textContent=L('English','中文');$('lng').onclick=()=>{LS.mapLang=ZH?'en':'zh';location.reload()};
+let arm=0;$('clr').onclick=async()=>{if(S&&S.demo)return again();if(Date.now()-arm>3000){arm=Date.now();return toast(S&&S.home?L('再按一次：回到存好的地图，重新认位置','Press again: back to the saved map'):L('再按一次「重新画」就清空现在的图','Press again to clear the map'),1)}arm=0;await post('/reset');trail=[];img=null;toast(S&&S.home?L('车放平别动，正在重新认位置','Keep the car still, it is finding its place'):L('已清空，重新开始画','Cleared, drawing again'),1)};
+$('sav').onclick=()=>{if(!box)return toast(L('还没有图','No map yet'),1);
  const k=100,c=document.createElement('canvas'),w=box[2]-box[0],h=box[3]-box[1];c.width=w*k;c.height=h*k;const q=c.getContext('2d');q.fillStyle='#0a0e15';q.fillRect(0,0,c.width,c.height);
- paint(q,(x,y)=>[(x-box[0])*k,(box[3]-y)*k],k,false);q.fillStyle='#e6edf6';q.fillRect(30,c.height-34,k,5);q.font='22px system-ui';q.fillText('1 米',30,c.height-44);
- c.toBlob(b=>{const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='房间地图.png';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),9e3)});toast('图片已保存',1)};
+ paint(q,(x,y)=>[(x-box[0])*k,(box[3]-y)*k],k,false);q.fillStyle='#e6edf6';q.fillRect(30,c.height-34,k,5);q.font='22px system-ui';q.fillText(L('1 米','1 m'),30,c.height-44);
+ c.toBlob(b=>{const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=L('房间地图','map')+'.png';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),9e3)});toast(L('图片已保存','Picture saved'),1)};
 // ---------- view: drag, wheel, pinch ----------
-const pts=new Map();let pinch=0;
+const pts=new Map();let pinch=0,down=null;
 const M=e=>[cx+(e.clientX-innerWidth/2)/sc,cy-(e.clientY-innerHeight/2)/sc];
-cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);if(draw){view(false,false);draw.a=draw.b=M(e);return}pts.set(e.pointerId,[e.clientX,e.clientY]);pinch=0});
+cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);if(draw){view(false,false);draw.a=draw.b=M(e);return}pts.set(e.pointerId,[e.clientX,e.clientY]);pinch=0;down=pts.size==1&&[e.clientX,e.clientY,Date.now()]});
 cv.addEventListener('pointermove',e=>{if(draw){if(draw.a)draw.b=M(e);return}const o=pts.get(e.pointerId);if(!o)return;const n=[e.clientX,e.clientY];
- if(pts.size==1){if(Math.hypot(n[0]-o[0],n[1]-o[1])<1)return;cx-=(n[0]-o[0])/sc;cy+=(n[1]-o[1])/sc;view(false,false)}
+ if(pts.size==1){if(Math.hypot(n[0]-o[0],n[1]-o[1])<1||tap&&down&&Math.hypot(n[0]-down[0],n[1]-down[1])<9)return;cx-=(n[0]-o[0])/sc;cy+=(n[1]-o[1])/sc;view(false,false)}
  pts.set(e.pointerId,n);
  if(pts.size==2){const[a,b]=[...pts.values()],d=Math.hypot(a[0]-b[0],a[1]-b[1]);if(pinch)zoom(d/pinch,(a[0]+b[0])/2,(a[1]+b[1])/2);pinch=d}});
-['pointerup','pointercancel'].forEach(n=>cv.addEventListener(n,e=>{if(draw&&draw.a){const q=[...draw.a,...M(e)];draw=null;if(n=='pointerup'&&Math.hypot(q[0]-q[2],q[1]-q[3])>.2){post('/line?'+q.map(v=>v.toFixed(3)).join(','));toast('画好了',1)}else toast('太短了，没有画上');return}pts.delete(e.pointerId);pinch=0}));
+['pointerup','pointercancel'].forEach(n=>cv.addEventListener(n,e=>{if(draw&&draw.a){const q=[...draw.a,...M(e)];draw=null;if(n=='pointerup'&&Math.hypot(q[0]-q[2],q[1]-q[3])>.2){post('/line?'+q.map(v=>v.toFixed(3)).join(','));toast(L('画好了','Line added'),1)}else toast(L('太短了，没有画上','Too short'));return}pts.delete(e.pointerId);pinch=0;if(tap&&down&&n=='pointerup'&&Math.hypot(e.clientX-down[0],e.clientY-down[1])<9&&Date.now()-down[2]<700)goTo(M(e));down=null}));
 function zoom(f,x,y){const o=sc;sc=Math.min(400,Math.max(12,sc*f));view(follow,false);if(!follow){cx+=(x-innerWidth/2)*(1/o-1/sc);cy-=(y-innerHeight/2)*(1/o-1/sc)}}
 cv.addEventListener('wheel',e=>{e.preventDefault();zoom(e.deltaY<0?1.15:1/1.15,e.clientX,e.clientY)},{passive:false});
 // ---------- drawing ----------
@@ -161,15 +184,16 @@ function paint(q,P,k,live){
   while(i<trail.length&&trail[i][2]==c){const a=trail[i-1],b=trail[i];Math.hypot(a[0]-b[0],a[1]-b[1])<.6?q.lineTo(...P(b[0],b[1])):q.moveTo(...P(b[0],b[1]));i++}
   q.strokeStyle=COL[c];q.lineWidth=Math.max(c==2?4:2,k*(c==2?.05:c?.032:.02));q.stroke()}
  if(trail.length){const[x,y]=P(trail[0][0],trail[0][1]);q.beginPath();q.arc(x,y,Math.max(5,k*.06),0,7);q.fillStyle='#0a0e15';q.fill();q.lineWidth=3;q.strokeStyle='#fff';q.stroke()}
- const ln=(a,b,c,d)=>{const p=P(a,b),r=P(c,d);q.beginPath();q.moveTo(...p);q.lineTo(...r);q.lineWidth=Math.max(5,k*.09);q.strokeStyle='#ef4444';q.stroke();q.lineWidth=Math.max(1.5,k*.025);q.strokeStyle='#fff';q.setLineDash([k*.08+3,k*.08+3]);q.stroke();q.setLineDash([]);q.font='600 '+Math.max(12,Math.min(26,k*.2))+'px system-ui';q.fillStyle='#fecaca';q.fillText('别过去',(p[0]+r[0])/2+8,(p[1]+r[1])/2-8)};
+ const ln=(a,b,c,d)=>{const p=P(a,b),r=P(c,d);q.beginPath();q.moveTo(...p);q.lineTo(...r);q.lineWidth=Math.max(5,k*.09);q.strokeStyle='#ef4444';q.stroke();q.lineWidth=Math.max(1.5,k*.025);q.strokeStyle='#fff';q.setLineDash([k*.08+3,k*.08+3]);q.stroke();q.setLineDash([]);q.font='600 '+Math.max(12,Math.min(26,k*.2))+'px system-ui';q.fillStyle='#fecaca';q.fillText(L('别过去','Keep out'),(p[0]+r[0])/2+8,(p[1]+r[1])/2-8)};
  if(S)S.lines.forEach(l=>ln(...l));if(live&&draw&&draw.a)ln(...draw.a,...draw.b);
  if(live&&S&&S.auto.path.length>1){q.setLineDash([k*.06,k*.09]);q.beginPath();S.auto.path.forEach((p,i)=>q[i?'lineTo':'moveTo'](...P(p[0],p[1])));q.strokeStyle='#34d399';q.lineWidth=Math.max(2,k*.03);q.stroke();q.setLineDash([]);const e=S.auto.path[S.auto.path.length-1],[a,b]=P(e[0],e[1]);q.beginPath();q.arc(a,b,Math.max(6,k*.08),0,7);q.stroke()}
+ if(live&&goal){const[x,y]=P(...goal),a=Date.now()/700%1;q.lineWidth=3;for(const[v,o]of[[8,1],[8+22*a,1-a]]){q.beginPath();q.arc(x,y,v,0,7);q.strokeStyle='rgba(52,211,153,'+o+')';q.stroke()}}
  if(S&&S.map&&S.placed){const[x,y]=P(S.pose[0],S.pose[1]);q.save();q.translate(x,y);q.rotate(Math.PI/2-S.pose[2]);const u=Math.max(k,55),w=.15*u,l=.21*u;
   q.beginPath();q.moveTo(0,-l*.62);q.lineTo(w*.55,-l*.2);q.lineTo(w*.55,l*.5);q.lineTo(-w*.55,l*.5);q.lineTo(-w*.55,-l*.2);q.closePath();q.fillStyle='#fbbf24';q.fill();q.lineWidth=2;q.strokeStyle='#0a0e15';q.stroke();q.restore()}}
 function frame(){
  const R=devicePixelRatio||1,W=innerWidth,H=innerHeight;if(cv.width!=W*R||cv.height!=H*R){cv.width=W*R;cv.height=H*R}
  if(S){
-  if(auto&&box){const w=box[2]-box[0],h=box[3]-box[1],s=Math.min((W-24)/w,(H-(film?290:H>W?330:40))/h,110);const e=snap?1:.15;snap=false;sc+=(s-sc)*e;cx+=((box[0]+box[2])/2-cx)*e;cy+=((box[1]+box[3])/2-(film?-18/sc:H>W?70/sc:0)-cy)*e}
+  if(auto&&box){const w=box[2]-box[0],h=box[3]-box[1],side=W>H&&!film?45:0,s=Math.min((W-24-2*side)/w,(H-(film?290:H>W?330:40))/h,110);const e=snap?1:.15;snap=false;sc+=(s-sc)*e;cx+=((box[0]+box[2])/2+side/sc-cx)*e;cy+=((box[1]+box[3])/2-(film?-18/sc:H>W?70/sc:0)-cy)*e}
   else if(follow){cx+=(S.pose[0]-cx)*.15;cy+=(S.pose[1]-(H>W?60/sc:0)-cy)*.15}}
  g.setTransform(R,0,0,R,0,0);g.fillStyle='#0a0e15';g.fillRect(0,0,W,H);
  const P=(x,y)=>[W/2+(x-cx)*sc,H/2-(y-cy)*sc];
@@ -178,13 +202,13 @@ function frame(){
  for(let y=Math.ceil((cy-H/2/sc)/st)*st;y<cy+H/2/sc;y+=st){const b=P(0,y)[1];g.moveTo(0,b);g.lineTo(W,b)}g.stroke();
  paint(g,P,sc,true);
  // status
- let t='连不上电脑上的程序',c='#ef4444',s='';
- if(S&&fails<3){const ok=S.link=='已连上';t=ok?(S.lidar?(!S.placed?'正在认位置，车放平别动':S.lost?'找位置中，慢一点':'正在画'):'雷达没有数据'):S.link=='找车中'?'在找小车…（先打开车的电池）':S.link;c=ok?(S.lidar&&!S.lost?'#22c55e':'#f59e0b'):S.link.startsWith('回放')?'#60a5fa':'#f59e0b';
-  if(S.auto.on&&ok&&S.lidar)t='自动跑：'+S.auto.msg;
-  s='走了 '+S.meters+' 米 · 扫到 '+S.area+' ㎡'+(S.tracking&&'fb'.includes(S.cmd)?' · 车头偏 '+Math.abs(S.err).toFixed(1)+'°':'')}
+ let t=L('连不上电脑上的程序','No connection to the program on the PC'),c='#ef4444',s='';
+ if(S&&fails<3){const ok=S.link=='已连上';t=ok?(S.lidar?(!S.placed?L('正在认位置，车放平别动','Finding its place, keep the car still'):S.lost?L('找位置中，慢一点','Finding its place, slowly'):L('正在画','Drawing')):L('雷达没有数据','No data from the LiDAR')):S.link=='找车中'?L('在找小车…（先打开车的电池）','Looking for the car… (switch it on)'):T(S.link);c=ok?(S.lidar&&!S.lost?'#22c55e':'#f59e0b'):S.link.startsWith('回放')?'#60a5fa':'#f59e0b';
+  if(S.auto.on&&ok&&S.lidar)t=L('自动跑：','')+T(S.auto.msg);
+  s=L('走了 '+S.meters+' 米 · 扫到 '+S.area+' ㎡',S.area+' m² seen · '+S.meters+' m driven')+(S.tracking&&'fb'.includes(S.cmd)?L(' · 车头偏 ',' · off by ')+Math.abs(S.err).toFixed(1)+'°':'')}
  if($('ttl').textContent!=t)$('ttl').textContent=t;$('link').style.background=c;if($('sub').textContent!=s)$('sub').textContent=s;
- if(film&&S){const q=Math.floor(S.clock),e=Math.floor(q/60)+':'+String(q%60).padStart(2,'0');if($('fc').textContent!=e)$('fc').textContent=e;const f='扫到 '+S.area.toFixed(1)+' ㎡ · 走了 '+S.meters.toFixed(1)+' 米';if($('fs').textContent!=f)$('fs').textContent=f;
-  const m=fails>2?'连不上电脑':S.auto.msg;if($('fm').textContent!=m)$('fm').textContent=m;const b=S.auto.on?'停':'退出拍摄画面';if($('fx').textContent!=b){$('fx').textContent=b;$('fx').className=S.auto.on?'':'end'}}
+ if(film&&S){const q=Math.floor(S.clock),e=Math.floor(q/60)+':'+String(q%60).padStart(2,'0');if($('fc').textContent!=e)$('fc').textContent=e;const f=L('扫到 '+S.area.toFixed(1)+' ㎡ · 走了 '+S.meters.toFixed(1)+' 米',S.area.toFixed(1)+' m² · '+S.meters.toFixed(1)+' m driven');if($('fs').textContent!=f)$('fs').textContent=f;
+  const m=fails>2?L('连不上电脑','No connection'):T(S.auto.msg);if($('fm').textContent!=m)$('fm').textContent=m;const b=S.auto.on?L('停','Stop'):L('退出拍摄画面','Close');if($('fx').textContent!=b){$('fx').textContent=b;$('fx').className=S.auto.on?'':'end'}}
  requestAnimationFrame(frame)}
 poll();requestAnimationFrame(frame);
 </script></body></html>
